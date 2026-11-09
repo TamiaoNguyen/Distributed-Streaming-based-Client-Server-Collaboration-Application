@@ -1,0 +1,143 @@
+@startuml
+title Sơ Đồ Tuần Tự Chi Tiết 4 (BCE Architecture): Triệt Tiêu Head-of-Line (HoL) Blocking Bằng Bộ Ghép Kênh StreamMultiplexer (stream_id 101 vs 102)
+
+autonumber "<b>[4.00]"
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Segoe UI"
+skinparam defaultFontSize 12
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+<style>
+sequenceDiagram {
+    box {
+        Margin 12
+    }
+    participant {
+        Margin 10
+    }
+}
+</style>
+
+skinparam sequence {
+    ArrowColor #1E293B
+    ArrowThickness 1.5
+    LifeLineBorderColor #334155
+    LifeLineBackgroundColor #DBEAFE
+    ParticipantBorderColor #1E293B
+    ParticipantBackgroundColor #EFF6FF
+    ParticipantFontStyle bold
+    ActorBorderColor #0284C7
+    ActorBackgroundColor #E0F2FE
+    ActorFontStyle bold
+    GroupBorderColor #0284C7
+    GroupBackgroundColor #F8FAFC
+    NoteBackgroundColor #FEF9C3
+    NoteBorderColor #CA8A04
+}
+
+box "Sender Node (Alice)" #F0F9FF
+    actor "Alice\n(User)" as AliceUser
+    boundary "Alice UI Layer\ncli.py / Web(:8080)" as AliceUI
+    control "Alice Services & Multiplexer\nfile_streamer.py (stream_id=101)\nmessaging_service.py (stream_id=102)" as AliceMux
+end box
+
+box "Receiver Node (Bob) — Demultiplexing, Independent Stream Queues & UI" #F0FDF4
+    control "Bob StreamMultiplexer\nstream_multiplexer.py\n(UDP Socket :54322 / :5001)" as BobMux
+    database "Stream Buffer #101\n(File Transfer Queue)\nstream_id = 101" as Queue101
+    database "Stream Buffer #102\n(Instant Chat Queue)\nstream_id = 102" as Queue102
+    boundary "Bob UI Layer\ncli.py / Web(:8081)" as BobUI
+    actor "Bob\n(User)" as BobUser
+end box
+
+== Bối Cảnh: Alice Đang Gửi File Lớn (stream_id = 101) Thì Gửi Kèm Tin Nhắn Khẩn (stream_id = 102) ==
+
+group #FEF2F2 BƯỚC A: LUỒNG TRUYỀN FILE (stream_id = 101) BỊ RỚT GÓI seq_num = 2 & BỊ CHẶN CỤC BỘ
+    AliceUser -> AliceUI : Đang truyền file `"dataset.zip"` trên `stream_id = 101`
+    activate AliceUser
+    activate AliceUI
+    AliceUI -> AliceMux : Bơm các mảnh `FILE_CHUNK (0x32)` của `stream_id = 101`
+    activate AliceMux
+
+    AliceMux -> BobMux : **[UDP] Packet(FILE_CHUNK [0x32])**\nflags=BIN|ENC (0x12) | **stream_id=101** | **seq_num=1** | len=1400
+    activate BobMux
+    BobMux -> BobMux : Đọc `stream_id = 101` tại offset `header[4:8]` (`!I`)
+    BobMux -> Queue101 : `push_in_order(stream_id=101, seq_num=1, data)`
+    activate Queue101
+    Queue101 --> BobMux : `AckReady(stream_id=101, ack_num=1)`
+    BobMux --> AliceMux : **Packet(PACKET_ACK [0x40])** | stream_id=101 | ack_num=1
+
+    AliceMux -[#DC2626]>x BobMux : **[UDP] Packet(FILE_CHUNK [0x32])**\nflags=BIN|ENC (0x12) | **stream_id=101** | **seq_num=2** | len=1400\n❌ **[MẤT GÓI TRÊN ĐƯỜNG TRUYỀN UDP!]**
+
+    AliceMux -> BobMux : **[UDP] Packet(FILE_CHUNK [0x32])**\nflags=BIN|ENC (0x12) | **stream_id=101** | **seq_num=3** | len=1400
+    BobMux -> Queue101 : `push_out_of_order(stream_id=101, seq_num=3, data)`
+    Queue101 --> BobMux : `SelectiveAckReady(stream_id=101, ack_num=3)`
+    BobMux --> AliceMux : **Packet(PACKET_ACK [0x40])** | stream_id=101 | ack_num=3
+
+    note over Queue101 #FEE2E2
+      ⚠️ **Hàng đợi `Stream Buffer #101` tạm dừng ghép file:**
+      Đang giữ `seq_num = 3` nhưng bị khuyết `seq_num = 2`.
+      Phải đợi `RETRANSMIT_TIMEOUT = 0.5s` để nhận gói truyền lại.
+    end note
+end
+
+group #E0F2FE BƯỚC B: 🚀 CHỐNG HEAD-OF-LINE (HoL) BLOCKING — TIN NHẮN TRÊN stream_id = 102 ĐƯỢC ĐẨY LÊN UI NGAY LẬP TỨC!
+    AliceUser -> AliceUI : Nhập tin nhắn khẩn: `/msg bob Mình vừa gửi kèm mật khẩu giải nén nhé!`
+    AliceUI -> AliceMux : `send_unicast(stream_id=102, seq_num=1, content=...)`
+
+    AliceMux -> BobMux : **[UDP] Packet(MSG_UNICAST [0x21])**\nflags=EOM|ENC (0x03) | **stream_id=102** | **seq_num=1** | len=96\nPayload AES-256: `{"sender": "alice", "content": "Mình vừa gửi kèm mật khẩu giải nén nhé!"}`
+
+    BobMux -> BobMux : Đọc `stream_id = 102` tại offset `header[4:8]`\n-> Phân kênh sang hàng đợi độc lập `Queue102`!
+    activate BobMux #BAE6FD
+    note right of BobMux
+      **Nguyên lý Triệt tiêu HoL Blocking (`stream_multiplexer.py`):**
+      Tầng UDP chỉ đọc các datagram thô và phân luồng theo `stream_id`.
+      Việc `Stream Buffer #101` đang bị chặn chờ gói `seq_num = 2`
+      **hoàn toàn KHÔNG ảnh hưởng** tới `Stream Buffer #102`!
+    end note
+    deactivate BobMux
+
+    BobMux -> Queue102 : `push_in_order(stream_id=102, seq_num=1, flags=EOM|ENC)`
+    activate Queue102
+    Queue102 -> Queue102 : Nhận thấy `seq_num = 1` (đầu luồng) + cờ `EOM (0x01)`\n-> Giải mã AES-256 hoàn tất ngay lập tức!
+
+    Queue102 -> BobUI : **Đẩy thẳng tin nhắn lên UI Queue (`0 ms waiting!`)**
+    activate BobUI
+    BobUI -> BobUser : Hiển thị ngay tức khắc:\n`[DM từ alice]: Mình vừa gửi kèm mật khẩu giải nén nhé!`
+
+    Queue102 --> BobMux : `AckReady(stream_id=102, ack_num=1)`
+    deactivate Queue102
+    BobMux --> AliceMux : **Packet(PACKET_ACK [0x40])** | **stream_id=102** | ack_num=1
+
+    note right of BobUI #DCFCE7
+      ✅ **Zero Head-of-Line Blocking:**
+      Bob đọc được tin nhắn của Alice ngay lập tức (độ trễ = 0 ms)
+      trong khi luồng truyền file `stream_id = 101` vẫn đang đợi timeout 0.5s!
+    end note
+    deactivate BobUI
+end
+
+group #ECFDF5 BƯỚC C: HẾT 0.5s TIMEOUT -> LUỒNG FILE (stream_id = 101) KHÔI PHỤC GÓI BỊ MẤT ĐỘC LẬP
+    AliceMux -> AliceMux : Hết `RETRANSMIT_TIMEOUT = 0.5s` cho `(stream_id=101, seq_num=2)`\n-> Bật cờ `PacketFlag.RET (0x08)`
+    AliceMux -> BobMux : **[UDP] Packet(FILE_CHUNK [0x32]) [RETRANSMITTED]**\n**flags=BIN|ENC|RET (0x1A)** | **stream_id=101** | **seq_num=2** | len=1400
+
+    BobMux -> Queue101 : `push_retransmitted(stream_id=101, seq_num=2)`
+    Queue101 -> Queue101 : Khớp mảnh `seq_num = 2` với `seq_num = 3` đang chờ sẵn\n-> Giải phóng liền mạch cả 2 mảnh sang `FileStreamer`
+
+    Queue101 -> BobUI : Cập nhật tiến độ tải file `"dataset.zip"` (`Progress Bar %`)
+    activate BobUI
+    BobUI -> BobUser : Hiển thị: `Downloading dataset.zip [75%]`
+    deactivate BobUI
+
+    Queue101 --> BobMux : `AckReady(stream_id=101, ack_num=2)`
+    deactivate Queue101
+    BobMux --> AliceMux : **Packet(PACKET_ACK [0x40])** | **stream_id=101** | ack_num=2
+end
+
+deactivate BobMux
+deactivate AliceMux
+deactivate AliceUI
+deactivate AliceUser
+
+@enduml

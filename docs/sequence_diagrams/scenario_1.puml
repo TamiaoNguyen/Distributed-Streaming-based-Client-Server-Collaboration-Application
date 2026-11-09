@@ -1,0 +1,157 @@
+@startuml
+title Sơ Đồ Tuần Tự Chi Tiết 1 (BCE Architecture): Bắt Tay TCP (Port 5000), Xác Thực AES-256, Quảng Bá LAN (Port 5002) & Đồng Bộ PEER_LIST
+
+autonumber "<b>[1.00]"
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Segoe UI"
+skinparam defaultFontSize 12
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+<style>
+sequenceDiagram {
+    box {
+        Margin 14
+    }
+    participant {
+        Margin 12
+    }
+}
+</style>
+
+skinparam sequence {
+    ArrowColor #1E293B
+    ArrowThickness 1.5
+    LifeLineBorderColor #334155
+    LifeLineBackgroundColor #DBEAFE
+    ParticipantBorderColor #1E293B
+    ParticipantBackgroundColor #EFF6FF
+    ParticipantFontStyle bold
+    ActorBorderColor #1D4ED8
+    ActorBackgroundColor #DBEAFE
+    ActorFontStyle bold
+    GroupBorderColor #2563EB
+    GroupBackgroundColor #F8FAFC
+    NoteBackgroundColor #FEF9C3
+    NoteBorderColor #CA8A04
+}
+
+box "Client A Node (Alice)" #F0F9FF
+    actor "Alice\n(User)" as AliceUser
+    boundary "Alice UI Layer\ncli.py / Web(:8080)\nlocal_http_server.py" as AliceUI
+    control "Alice Core & Protocol\ncore_client.py + packet.py\n+ crypto.py (TCP/UDP:54321)" as AliceCore
+end box
+
+box "Server / Tracker Node (127.0.0.1)" #F0FDF4
+    control "TCP ConnectionManager\nconnection_manager.py\n(Port 5000 + TCPStreamBuffer)" as ServerConn
+    control "UDP Discovery Responder\nauth_tracker.py\n(UDP Port 5002)" as ServerDisc
+    database "AuthTracker Registry\nauth_tracker.py\n(Active Peer Registry + RLock)" as PeerDB
+end box
+
+box "Client B Node (Bob - Active Peer)" #FFF7ED
+    control "Bob Core & Protocol\ncore_client.py\n(UDP:54322)" as BobCore
+    boundary "Bob UI Layer\ncli.py / Web(:8081)" as BobUI
+    actor "Bob\n(Online Peer)" as BobUser
+end box
+
+== Khởi Tạo Kết Nối Từ Giao Diện Người Dùng ==
+
+AliceUser -> AliceUI : Khởi chạy Client & nhập thông tin:\n`username="alice", server="127.0.0.1:5000"`
+activate AliceUser
+activate AliceUI
+
+AliceUI -> AliceCore : `connect_and_login(username="alice")`
+activate AliceCore
+
+group #EFF6FF PHA 1: THIẾT LẬP KẾT NỐI SOCKET & BẮT TAY TẦNG ỨNG DỤNG TRÊN TCP (PORT 5000)
+    AliceCore -> ServerConn : Mở kết nối `socket(AF_INET, SOCK_STREAM)` tới `SERVER_HOST:5000` (TCP 3-Way Handshake)
+    activate ServerConn
+
+    AliceCore -> AliceCore : Đóng gói `Packet(HANDSHAKE_SYN [0x01])`\nTính 16-bit Internet Checksum (`packet.py`)
+    AliceCore -> ServerConn : **Packet(msg_type=HANDSHAKE_SYN [0x01])**\nmagic=b"NS" | flags=EOM (0x01) | stream_id=0 | seq_num=1 | len=68\nPayload JSON: `{"protocol_version": "1.0", "client_version": "btl1-client-1.0"}`
+
+    ServerConn -> ServerConn : `TCPStreamBuffer.feed(data)`\n& `extract_packets()`
+    activate ServerConn #BFDBFE
+    note right of ServerConn
+      **Cơ chế chống dính gói TCP (`TCPStreamBuffer`):**
+      1. Đọc trước `payload_len` tại `buffer[16:18]` (`!H`).
+      2. Cắt chính xác `20 + payload_len` bytes.
+      3. Kiểm tra `MAGIC_BYTES == b"NS"` & 16-bit Checksum.
+    end note
+    deactivate ServerConn
+
+    ServerConn --> AliceCore : **Packet(msg_type=HANDSHAKE_ACK [0x02])**\nmagic=b"NS" | flags=EOM|ACK (0x05) | stream_id=0 | seq_num=1 | ack_num=1\nPayload JSON: `{"status": "SYN_ACK", "session_id": "sess_9f8a7b6c", "server_udp_port": 5001}`
+    AliceUI <-- AliceCore : Cập nhật trạng thái UI: `"TCP Handshake OK (sess_9f8a7b6c)"`
+end
+
+group #ECFDF5 PHA 2: ĐĂNG NHẬP & XÁC THỰC MÃ HÓA AES-256 (AUTH_REQ / AUTH_RES)
+    AliceCore -> AliceCore : Mở UDP Socket tại cổng `54321`\nMã hóa JSON bằng **AES-256** (`crypto.py`)
+    activate AliceCore #BBF7D0
+    note left of AliceCore
+      **Bảo mật Payload (`protocol/crypto.py`):**
+      Mã hóa payload bằng `DEFAULT_AES_KEY` (32 bytes)
+      và bật cờ `PacketFlag.ENC (0x02)`
+    end note
+    deactivate AliceCore
+
+    AliceCore -> ServerConn : **Packet(msg_type=AUTH_REQ [0x03])**\nmagic=b"NS" | **flags=EOM|ENC (0x03)** | stream_id=0 | seq_num=2\nPayload AES-256(JSON): `{"session_id": "sess_9f8a7b6c", "username": "alice", "client_udp_port": 54321}`
+
+    ServerConn -> ServerConn : Phát hiện cờ `ENC (0x02)` -> Giải mã AES-256
+    ServerConn -> PeerDB : `register_peer(username="alice", ip, udp_port=54321)`
+    activate PeerDB
+
+    alt #DCFCE7 Xác thực hợp lệ (Username chưa tồn tại & Token hợp lệ)
+        PeerDB -> PeerDB : Acquire `RLock()` -> Lưu bản ghi Alice\n`last_seen = time.monotonic()` -> Release `RLock()`
+        PeerDB --> ServerConn : ` RegistrationSuccess(assigned_id="peer_01")`
+        deactivate PeerDB
+
+        ServerConn --> AliceCore : **Packet(msg_type=AUTH_RES [0x04])**\nmagic=b"NS" | flags=EOM|ACK (0x05) | stream_id=0 | seq_num=2 | ack_num=2\nPayload JSON: `{"status": "OK", "heartbeat_interval": 5.0, "client_timeout": 15.0, "initial_window_size": 8}`
+
+        AliceCore -> AliceCore : Khởi chạy luồng nền `HeartbeatThread (5.0s)`\n& `UDPReceiverThread (:54321)`
+        AliceCore --> AliceUI : `on_auth_success(status="ONLINE", cwnd=8)`
+        AliceUI --> AliceUser : Hiển thị thông báo: **"Đăng nhập thành công (AES-256 Secured)"**
+    else #FEE2E2 Xác thực thất bại (Trùng Username hoặc lỗi giải mã AES-256)
+        ServerConn -> PeerDB : Kiểm tra trùng lặp `username="alice"`
+        activate PeerDB
+        PeerDB --> ServerConn : `RegistrationError("USERNAME_TAKEN")`
+        deactivate PeerDB
+
+        ServerConn --> AliceCore : **Packet(msg_type=AUTH_RES [0x04] / ERROR [0xFF])**\nflags=EOM (0x01) | Payload JSON: `{"status": "FAIL", "reason": "USERNAME_TAKEN"}`
+        AliceCore --> AliceUI : `on_auth_failed(reason="USERNAME_TAKEN")`
+        AliceUI --> AliceUser : Hiển thị cảnh báo lỗi & đóng Socket
+    end
+end
+
+group #FEFCE8 PHA 3: QUẢNG BÁ KHÁM PHÁ LAN (UDP PORT 5002) & ĐỒNG BỘ DANH SÁCH PEER_LIST (0x11)
+    AliceCore -> ServerDisc : **[UDP Broadcast :5002] Packet(msg_type=PEER_DISCOVER [0x10])**\nflags=EOM (0x01) | stream_id=0 | seq_num=1 | Payload JSON: `{"username": "alice", "udp_port": 54321}`
+    activate ServerDisc
+
+    AliceCore -> BobCore : **[UDP Broadcast :5002] Packet(msg_type=PEER_DISCOVER [0x10])**\nflags=EOM (0x01) | stream_id=0 | seq_num=1 | Payload JSON: `{"username": "alice", "udp_port": 54321}`
+    activate BobCore
+
+    ServerDisc -> PeerDB : `get_all_active_peers()`
+    activate PeerDB
+    PeerDB --> ServerDisc : Danh sách Active Peers: `[alice (:54321), bob (:54322)]`
+    deactivate PeerDB
+
+    ServerDisc --> AliceCore : **[UDP/TCP] Packet(msg_type=PEER_LIST [0x11])**\nflags=EOM (0x01) | stream_id=0 | seq_num=3\nPayload JSON: `{"active_peers": [{"username": "alice", "udp_port": 54321}, {"username": "bob", "udp_port": 54322}]}`
+    ServerDisc --> BobCore : **[UDP/TCP] Packet(msg_type=PEER_LIST [0x11])**\nflags=EOM (0x01) | stream_id=0 | seq_num=4\nPayload JSON: `{"active_peers": [{"username": "alice", "udp_port": 54321}, {"username": "bob", "udp_port": 54322}]}`
+    deactivate ServerDisc
+
+    AliceCore --> AliceUI : Đẩy sự kiện `PEER_LIST_UPDATED` vào UI Queue
+    AliceUI --> AliceUser : Render danh sách **Active Peers (2 online: alice, bob)**
+
+    BobCore --> BobUI : Đẩy sự kiện `PEER_LIST_UPDATED` vào UI Queue
+    activate BobUI
+    BobUI --> BobUser : Hiển thị thông báo: **"Alice vừa tham gia mạng LAN (:54321)"**
+    deactivate BobUI
+    deactivate BobCore
+end
+
+deactivate ServerConn
+deactivate AliceCore
+deactivate AliceUI
+deactivate AliceUser
+
+@enduml

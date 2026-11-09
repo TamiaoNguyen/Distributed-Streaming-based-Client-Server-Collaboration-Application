@@ -1,0 +1,119 @@
+@startuml
+title State Machine 2: Vòng Đời Truyền File Tin Cậy Qua UDP (FileStreamer + ReliableUDP + CongestionControl)
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Segoe UI"
+skinparam defaultFontSize 12
+skinparam ArrowColor #1E293B
+skinparam ArrowThickness 1.5
+
+skinparam state {
+    BackgroundColor #F8FAFC
+    BorderColor #334155
+    BorderThickness 1.5
+    FontName "Segoe UI"
+    FontStyle bold
+    AttributeFontColor #1E293B
+    AttributeFontSize 11
+    BackgroundColor<<Idle>> #E2E8F0
+    BackgroundColor<<Handshake>> #DBEAFE
+    BackgroundColor<<Streaming>> #ECFDF5
+    BackgroundColor<<SubState>> #FFFFFF
+    BackgroundColor<<Retransmit>> #FEF3C7
+    BackgroundColor<<Verify>> #EDE9FE
+    BackgroundColor<<Success>> #DCFCE7
+    BorderColor<<Success>> #16A34A
+    BackgroundColor<<Failure>> #FEE2E2
+    BorderColor<<Failure>> #DC2626
+}
+
+[*] --> IDLE : Khởi tạo FileStreamer (file_streamer.py)
+
+state "IDLE" as IDLE <<Idle>> {
+    IDLE : - Chờ lệnh gửi/nhận file từ UI
+    IDLE : - MAX_UDP_PAYLOAD = 1400 bytes (MTU safe)
+}
+
+state "INIT_SENT" as INIT_SENT <<Handshake>> {
+    INIT_SENT : - Cấp phát stream_id độc lập (ví dụ: stream_id = 101)
+    INIT_SENT : - Tính mã băm SHA-256 toàn file & chia tổng số chunk
+    INIT_SENT : - Gửi FILE_INIT (0x30, seq_num=0, flags=EOM|ENC)
+    INIT_SENT : - Chờ FILE_ACCEPT (0x31) trong RETRANSMIT_TIMEOUT = 0.5s
+}
+
+state "TRANSFERRING_WINDOW" as TRANSFERRING_WINDOW <<Streaming>> {
+    [*] --> SEND_CHUNKS
+
+    state "SEND_CHUNKS" as SEND_CHUNKS <<SubState>> {
+        SEND_CHUNKS : - Đọc từng mảnh <= 1400 bytes từ đĩa
+        SEND_CHUNKS : - Mã hóa AES-256 (Flag ENC = 0x02) + Flag BIN (0x10)
+        SEND_CHUNKS : - Mảnh cuối cùng bật thêm Flag EOM (0x01 -> 0x13)
+        SEND_CHUNKS : - Phát gói FILE_CHUNK (0x32) khi in_flight < cwnd
+    }
+
+    state "WAIT_SELECTIVE_ACK" as WAIT_SELECTIVE_ACK <<SubState>> {
+        WAIT_SELECTIVE_ACK : - Lưu gói đang bay vào unacked_packets[seq_num]
+        WAIT_SELECTIVE_ACK : - Bên nhận kiểm tra 16-bit Checksum & lưu Out-of-Order Buffer
+        WAIT_SELECTIVE_ACK : - Nhận PACKET_ACK (0x40, flags=ACK, ack_num=k)
+        WAIT_SELECTIVE_ACK : - Mở rộng cwnd theo CUBIC/BBR (8 -> tối đa 64)
+    }
+
+    state "SELECTIVE_RETRANSMIT" as SELECTIVE_RETRANSMIT <<Retransmit>> {
+        SELECTIVE_RETRANSMIT : - Phát hiện gói seq_num = m quá hạn 0.5s chưa có ACK
+        SELECTIVE_RETRANSMIT : - Tăng bộ đếm retries[m] += 1 (tối đa MAX_RETRIES = 5)
+        SELECTIVE_RETRANSMIT : - Thu hẹp cửa sổ cwnd = max(8, int(cwnd * 0.7))
+        SELECTIVE_RETRANSMIT : - Chỉ phát lại đúng gói seq_num = m với cờ RET (0x08)
+    }
+
+    SEND_CHUNKS --> WAIT_SELECTIVE_ACK : Phát các gói FILE_CHUNK (0x32)\ntrong giới hạn cửa sổ trượt (in_flight <= cwnd)
+    WAIT_SELECTIVE_ACK --> SEND_CHUNKS : Nhận PACKET_ACK (0x40, ack_num=k)\nXóa khỏi unacked_packets, trượt cửa sổ & tăng cwnd
+
+    WAIT_SELECTIVE_ACK --> SELECTIVE_RETRANSMIT : Gói seq_num = m quá hạn\nRETRANSMIT_TIMEOUT = 0.5s (retries <= 5)
+    SELECTIVE_RETRANSMIT --> WAIT_SELECTIVE_ACK : Gửi lại FILE_CHUNK (seq_num=m)\nvới flags = BIN|ENC|RET (0x1A)
+}
+
+state "END_VERIFICATION" as END_VERIFICATION <<Verify>> {
+    END_VERIFICATION : - Toàn bộ các chunk (1..N) đã nhận đủ PACKET_ACK
+    END_VERIFICATION : - Gửi FILE_END (0x33, seq_num=N+1, flags=EOM|ENC)
+    END_VERIFICATION : - Bên nhận ráp các chunk theo thứ tự seq_num
+    END_VERIFICATION : - Tính lại SHA-256 và đối chiếu với FILE_INIT / FILE_END
+}
+
+state "COMPLETED" as COMPLETED <<Success>> {
+    COMPLETED : - Nhận PACKET_ACK (0x40) cho gói FILE_END
+    COMPLETED : - SHA-256 khớp 100% (Zero Data Corruption)
+    COMPLETED : - Lưu file hoàn tất xuống đĩa & báo UI 100%
+}
+
+state "FAILED_ABORTED" as FAILED_ABORTED <<Failure>> {
+    FAILED_ABORTED : - Bên nhận từ chối (FILE_ACCEPT accepted=false)
+    FAILED_ABORTED : - Hoặc 1 gói vượt quá MAX_RETRIES = 5 lần truyền lại
+    FAILED_ABORTED : - Hoặc sai lệch mã băm SHA-256 (nhận ERROR 0xFF)
+    FAILED_ABORTED : - Hủy bộ đệm tạm của stream_id & thông báo lỗi lên UI
+}
+
+IDLE --> INIT_SENT : Người dùng chọn gửi file\nCấp stream_id mới & gửi FILE_INIT (0x30)
+INIT_SENT --> INIT_SENT : Quá 0.5s chưa nhận phản hồi (retries <= 5)\nGửi lại FILE_INIT (Flag RET=0x08)
+INIT_SENT --> FAILED_ABORTED : Nhận FILE_ACCEPT (accepted=false)\nhoặc vượt quá MAX_RETRIES = 5
+
+INIT_SENT --> TRANSFERRING_WINDOW : Nhận FILE_ACCEPT (0x31, flags=EOM|ACK)\nKhởi tạo cwnd = INITIAL_WINDOW_SIZE (8)
+
+TRANSFERRING_WINDOW --> END_VERIFICATION : Chunk cuối (Flag EOM=0x01) và mọi chunk\n1..N đã nhận đủ PACKET_ACK (0x40)
+TRANSFERRING_WINDOW --> FAILED_ABORTED : Bất kỳ seq_num nào vượt quá\nMAX_RETRIES = 5 lần timeout
+
+END_VERIFICATION --> COMPLETED : Nhận PACKET_ACK cho FILE_END\n& SHA-256 khớp tuyệt đối
+END_VERIFICATION --> FAILED_ABORTED : Sai lệch SHA-256 / Nhận ERROR (0xFF)\nhoặc timeout quá 5 lần
+
+COMPLETED --> [*] : Giải phóng stream_id
+FAILED_ABORTED --> [*] : Dọn dẹp file tạm & giải phóng stream_id
+
+note right of TRANSFERRING_WINDOW
+  **Chống Phân Mảnh IP & HoL Blocking:**
+  - Mỗi `FILE_CHUNK` có `payload_len <= 1400` bytes
+    (Tổng gói `<= 1420` bytes < `1500` bytes MTU).
+  - Ghép kênh trên `stream_id` riêng biệt nên rớt gói ở đây
+    không làm chặn các luồng `MSG_UNICAST` / `MSG_BROADCAST`.
+end note
+
+@enduml
