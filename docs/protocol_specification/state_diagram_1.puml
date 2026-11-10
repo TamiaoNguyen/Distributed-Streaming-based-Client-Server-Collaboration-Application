@@ -1,5 +1,5 @@
 @startuml
-title State Machine 1: Vòng Đời Phiên Kết Nối Client - Server (TCP Control :5000 & UDP Plane :5001/:5002)
+title State Machine 1: Vòng Đời Phiên Kết Nối Của Client (TCP :5000 + UDP :5001)
 
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
@@ -12,124 +12,82 @@ skinparam state {
     BackgroundColor #F8FAFC
     BorderColor #334155
     BorderThickness 1.5
-    FontName "Segoe UI"
     FontStyle bold
     AttributeFontColor #1E293B
     AttributeFontSize 11
     BackgroundColor<<Init>> #E2E8F0
     BackgroundColor<<Control>> #DBEAFE
     BackgroundColor<<Active>> #ECFDF5
-    BackgroundColor<<SubState>> #FFFFFF
     BackgroundColor<<Closing>> #FEF3C7
-    BackgroundColor<<Error>> #FEE2E2
-    BorderColor<<Error>> #DC2626
 }
 
-[*] --> DISCONNECTED : Khởi tạo tiến trình\n(core_client.py / connection_manager.py)
+[*] --> DISCONNECTED
 
-state "DISCONNECTED" as DISCONNECTED <<Init>> {
-    DISCONNECTED : - tcp_sock = None
-    DISCONNECTED : - udp_sock = None
-    DISCONNECTED : - session_id = None
-    DISCONNECTED : - active_peers = {}
+state "DISCONNECTED" as DISCONNECTED <<Init>>
+DISCONNECTED : chưa có socket nào
+
+state "DISCOVERING (tùy chọn)" as DISCOVERING <<Control>>
+DISCOVERING : gửi PEER_DISCOVER (0x10)
+DISCOVERING : tới địa chỉ broadcast:5002, chờ 2s
+
+state "CONNECTING" as CONNECTING <<Control>>
+CONNECTING : connect() tới SERVER_HOST:5000
+
+state "HANDSHAKING" as HANDSHAKING <<Control>>
+HANDSHAKING : đã gửi HANDSHAKE_SYN (0x01)
+HANDSHAKING : chờ HANDSHAKE_ACK (0x02)
+
+state "AUTHENTICATING" as AUTHENTICATING <<Control>>
+AUTHENTICATING : mở UDP socket (cổng động)
+AUTHENTICATING : đã gửi AUTH_REQ (0x03, ENC)
+AUTHENTICATING : chờ AUTH_RES (0x04)
+
+state "ONLINE" as ONLINE <<Active>> {
+    state "Heartbeat" as HB
+    HB : mỗi 5.0s gửi HEARTBEAT (0x12)
+    HB : qua UDP :5001 (không cần ACK)
+    --
+    state "Control (TCP)" as CTRL
+    CTRL : nhận PEER_LIST (0x11) và ERROR (0xFF)
+    CTRL : -> cập nhật danh sách online trên UI
+    --
+    state "Streams (UDP)" as STR
+    STR : gửi/nhận MSG_* và FILE_* theo stream_id
+    STR : PACKET_ACK, gửi lại sau 0.5s (cờ RET)
 }
 
-state "TCP_CONNECTING" as TCP_CONNECTING <<Control>> {
-    TCP_CONNECTING : - Mở socket AF_INET, SOCK_STREAM
-    TCP_CONNECTING : - Kết nối tới SERVER_HOST:5000
-    TCP_CONNECTING : - Khởi tạo TCPStreamBuffer()
-}
+state "CLOSING" as CLOSING <<Closing>>
+CLOSING : gửi DISCONNECT (0x05)
+CLOSING : dừng các luồng nền, đóng socket
 
-state "HANDSHAKING" as HANDSHAKING <<Control>> {
-    HANDSHAKING : - Gửi HANDSHAKE_SYN (0x01, flags=EOM, seq=1)
-    HANDSHAKING : - Chờ phản hồi trên TCPStreamBuffer
-}
+DISCONNECTED --> CONNECTING : chạy client (có SERVER_HOST)
+DISCONNECTED --> DISCOVERING : chạy client với --discover
+DISCOVERING --> CONNECTING : nhận PEER_DISCOVER|ACK\n(lấy địa chỉ Server)
+DISCOVERING --> DISCONNECTED : hết 2s không có phản hồi
 
-state "AUTHENTICATING" as AUTHENTICATING <<Control>> {
-    AUTHENTICATING : - Đã nhận HANDSHAKE_ACK (0x02, flags=EOM|ACK)
-    AUTHENTICATING : - Mã hóa AES-256 thông tin định danh
-    AUTHENTICATING : - Gửi AUTH_REQ (0x03, flags=EOM|ENC, seq=2)
-}
+CONNECTING --> HANDSHAKING : kết nối TCP thành công\n/ gửi HANDSHAKE_SYN
+CONNECTING --> DISCONNECTED : ConnectionRefusedError\n/ socket.timeout
 
-state "ACTIVE_ONLINE" as ACTIVE_ONLINE <<Active>> {
-    [*] --> IDLE_READY
+HANDSHAKING --> AUTHENTICATING : nhận HANDSHAKE_ACK\n/ gửi AUTH_REQ
+HANDSHAKING --> DISCONNECTED : gói lỗi / TCP bị đóng
 
-    state "IDLE_READY" as IDLE_READY <<SubState>> {
-        IDLE_READY : - Sẵn sàng gửi/nhận trên UDP:5001
-        IDLE_READY : - Lắng nghe TCP Control:5000
-        IDLE_READY : - Bộ đếm Heartbeat Timer đang chạy
-    }
+AUTHENTICATING --> ONLINE : AUTH_RES status="OK"\n(nhận client_id)
+AUTHENTICATING --> DISCONNECTED : AUTH_RES status="FAIL"\n(Server đóng TCP)
 
-    state "STREAMING_DATA" as STREAMING_DATA <<SubState>> {
-        STREAMING_DATA : - Ghép kênh theo stream_id (> 0)
-        STREAMING_DATA : - MSG_BROADCAST (0x20) / MSG_UNICAST (0x21)
-        STREAMING_DATA : - FILE_INIT / ACCEPT / CHUNK / END (0x30..0x33)
-        STREAMING_DATA : - Xử lý PACKET_ACK (0x40) & Sliding Window (8..64)
-    }
+ONLINE --> CLOSING : người dùng thoát (/quit)
+ONLINE --> DISCONNECTED : TCP bị đóng / nhận DISCONNECT từ Server\n(Server tắt hoặc Client bị evict do timeout)
+CLOSING --> DISCONNECTED : đã đóng socket
 
-    state "HEARTBEAT_PING" as HEARTBEAT_PING <<SubState>> {
-        HEARTBEAT_PING : - Chu kỳ HEARTBEAT_INTERVAL = 5.0s
-        HEARTBEAT_PING : - Gửi HEARTBEAT (0x12, flags=EOM, stream_id=0)
-        HEARTBEAT_PING : - Server AuthTracker cập nhật last_seen
-    }
-
-    state "LAN_DISCOVERY" as LAN_DISCOVERY <<SubState>> {
-        LAN_DISCOVERY : - Phát/Nhận PEER_DISCOVER (0x10) trên UDP:5002
-        LAN_DISCOVERY : - Đồng bộ PEER_LIST (0x11)
-        LAN_DISCOVERY : - Cập nhật danh sách Active Peers lên UI
-    }
-
-    IDLE_READY --> STREAMING_DATA : Phát sinh luồng Chat / File\ntrên stream_id độc lập
-    STREAMING_DATA --> IDLE_READY : Nhận đủ PACKET_ACK (0x40)\n& hoàn tất luồng (Flag EOM=0x01)
-
-    IDLE_READY --> HEARTBEAT_PING : Định kỳ mỗi\nHEARTBEAT_INTERVAL = 5.0s
-    HEARTBEAT_PING --> IDLE_READY : Gửi thành công / Cập nhật\nlast_seen_timestamp
-
-    IDLE_READY --> LAN_DISCOVERY : Khởi tạo phiên hoặc\nphát hiện peer mới trên cổng 5002
-    LAN_DISCOVERY --> IDLE_READY : Đã đồng bộ bảng\nPEER_LIST (0x11)
-}
-
-state "GRACEFUL_CLOSING" as GRACEFUL_CLOSING <<Closing>> {
-    GRACEFUL_CLOSING : - Gửi DISCONNECT (0x05, flags=EOM) qua TCP:5000
-    GRACEFUL_CLOSING : - Hủy các luồng nền (Heartbeat, UI Bridge)
-    GRACEFUL_CLOSING : - Đóng an toàn TCP/UDP Sockets
-}
-
-state "TIMEOUT_EVICTED" as TIMEOUT_EVICTED <<Error>> {
-    TIMEOUT_EVICTED : - Không có HEARTBEAT quá CLIENT_TIMEOUT = 15.0s
-    TIMEOUT_EVICTED : - Hoặc vượt quá MAX_RETRIES = 5 lần gửi lại
-    TIMEOUT_EVICTED : - AuthTracker xóa peer & phát PEER_LIST (0x11) mới
-}
-
-DISCONNECTED --> TCP_CONNECTING : Người dùng yêu cầu kết nối\n(connect SERVER_HOST:5000)
-TCP_CONNECTING --> DISCONNECTED : ConnectionRefusedError /\nsocket.timeout
-
-TCP_CONNECTING --> HANDSHAKING : TCP 3-way handshake thành công\nGửi HANDSHAKE_SYN (0x01)
-HANDSHAKING --> DISCONNECTED : Sai Magic bytes ('NS'), lỗi Checksum\nhoặc nhận ERROR (0xFF)
-
-HANDSHAKING --> AUTHENTICATING : Nhận HANDSHAKE_ACK (0x02)\nGửi AUTH_REQ (0x03, Flag ENC=0x02)
-AUTHENTICATING --> DISCONNECTED : Nhận AUTH_RES (status="FAIL")\nhoặc ERROR (0xFF)
-
-AUTHENTICATING --> ACTIVE_ONLINE : Nhận AUTH_RES (0x04, status="OK")\nMở UDP:5001 & nhận PEER_LIST (0x11)
-
-ACTIVE_ONLINE --> GRACEFUL_CLOSING : Người dùng thoát (/quit)\nGửi DISCONNECT (0x05)
-ACTIVE_ONLINE --> TIMEOUT_EVICTED : Đứt mạng đột ngột /\n(now - last_seen) > 15.0s
-
-GRACEFUL_CLOSING --> DISCONNECTED : Giải phóng toàn bộ Socket & Buffer
-TIMEOUT_EVICTED --> DISCONNECTED : error_handler.py cô lập lỗi\n& thu hồi tài nguyên phiên
-
-note right of ACTIVE_ONLINE
-  **Dual-Plane Operation:**
-  - **TCP (Port 5000):** Duy trì kênh điều khiển & nhận PEER_LIST.
-  - **UDP (Port 5001):** Truyền MSG_*, FILE_*, HEARTBEAT (5.0s), PACKET_ACK.
-  - **UDP (Port 5002):** Quảng bá LAN PEER_DISCOVER (0x10).
+note right of ONLINE
+  Ba vùng chạy SONG SONG (mỗi vùng là một luồng nền):
+  Heartbeat, Control (TCP reader), Streams (UDP reader + timer).
 end note
 
-note bottom of TIMEOUT_EVICTED
-  **Cơ chế Tự Phục Hồi (Resilience):**
-  Reaper Thread trong `auth_tracker.py` quét mỗi 1.0s.
-  Nếu `(now - peer.last_seen) > CLIENT_TIMEOUT (15.0s)`,
-  phiên bị thu hồi mà không làm sập tiến trình Server.
+note bottom of DISCONNECTED
+  Phía Server: Client bị xóa khỏi AuthTracker khi
+  (1) nhận DISCONNECT, (2) TCP bị đóng/reset, hoặc
+  (3) không có HEARTBEAT quá CLIENT_TIMEOUT = 15s (Reaper quét mỗi 1s).
+  Sau đó Server đẩy PEER_LIST mới cho các Client còn lại.
 end note
 
 @enduml

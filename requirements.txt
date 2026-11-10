@@ -1,0 +1,2 @@
+# Thư viện mã hóa chuẩn cho AES-256-GCM (Step 8). Phần mạng chỉ dùng thư viện chuẩn của Python.
+cryptography>=42.0

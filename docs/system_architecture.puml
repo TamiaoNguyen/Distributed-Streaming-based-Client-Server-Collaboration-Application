@@ -1,0 +1,71 @@
+@startuml
+title Kiến Trúc Hệ Thống: Client - Server (Relay/Tracker) Trên LAN
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Segoe UI"
+skinparam defaultFontSize 12
+skinparam componentStyle rectangle
+skinparam ArrowColor #1E293B
+
+package "CLIENT (client/)  x N" as Client #F0F9FF {
+    package "1. UI Layer (client/ui/)" #FFFFFF {
+        [Trình duyệt\nweb/index.html + app.js\n(fetch, polling)] as Browser
+        [local_http_server.py\nRaw-socket HTTP 127.0.0.1:8080] as LocalHTTP
+        [cli.py\n(giao diện dòng lệnh)] as CLI
+    }
+    package "2. Data Processing (client/)" #FFFFFF {
+        [core_client.py\nphiên, heartbeat, PEER_LIST] as Core
+        [messaging_service.py\nbroadcast / unicast] as Msg
+        [file_streamer.py\nchunk 1024B, SHA-256, ghép file] as FS
+    }
+}
+
+package "PROTOCOL (protocol/) - dùng chung" as Proto #FEFCE8 {
+    [packet.py\nheader 20B, checksum,\nTCPStreamBuffer] as Pkt
+    [stream_multiplexer.py\ntách luồng theo stream_id] as Mux
+    [reliable_udp.py\nsliding window, ACK,\ngửi lại 0.5s] as RUDP
+    [congestion_control.py\nCUBIC đơn giản hóa] as CC
+    [crypto.py\nAES-256-GCM] as Crypto
+}
+
+package "SERVER (server/)" as Server #F0FDF4 {
+    [main.py\nkhởi động các luồng] as SMain
+    [connection_manager.py\nTCP :5000 (thread/client)\nUDP :5002 discovery] as Conn
+    [auth_tracker.py\ndanh sách online, Reaper 15s] as Auth
+    [stream_router.py\nUDP :5001, broadcast/unicast,\nchuyển tiếp file] as Router
+    [error_handler.py\nbắt lỗi socket, cô lập client] as Err
+}
+
+Browser <--> LocalHTTP : HTTP GET/POST JSON
+LocalHTTP --> Core : queue.Queue / gọi hàm
+CLI --> Core
+Core --> Msg
+Core --> FS
+Msg --> Mux
+FS --> Mux
+Mux --> RUDP
+RUDP --> CC
+RUDP --> Crypto
+RUDP --> Pkt
+Core --> Pkt
+
+SMain --> Conn
+SMain --> Router
+SMain --> Auth
+Conn --> Auth
+Router --> Auth
+Conn ..> Err
+Router ..> Err
+Router --> RUDP : dùng lại protocol/
+
+Core <==> Conn : **TCP :5000**\nHANDSHAKE, AUTH, PEER_LIST,\nDISCONNECT, ERROR
+RUDP <==> Router : **UDP :5001**\nMSG_*, FILE_*, PACKET_ACK, HEARTBEAT
+Core ..> Conn : **UDP broadcast :5002**\nPEER_DISCOVER (tùy chọn)
+
+note bottom of Server
+  Mọi dữ liệu giữa các Client đều đi qua Server (không P2P).
+  Độ tin cậy theo từng chặng: Client <-> Server là một phiên ReliableUDP riêng.
+end note
+
+@enduml

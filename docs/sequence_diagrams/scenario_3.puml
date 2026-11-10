@@ -1,24 +1,13 @@
 @startuml
-title Sơ Đồ Tuần Tự Chi Tiết 3 (BCE Architecture): Truyền File Tin Cậy Qua UDP (stream_id = 101), Rớt Gói seq_num = 2 & Selective Retransmission (RET = 0x08)
+title Sơ Đồ Tuần Tự 3: Vòng Đời Truyền File Qua UDP, Mất Gói seq = 2 & Gửi Lại Chọn Lọc (RET = 0x08)
 
-autonumber "<b>[3.00]"
+autonumber "<b>[00]"
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
 skinparam defaultFontName "Segoe UI"
 skinparam defaultFontSize 12
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
-
-<style>
-sequenceDiagram {
-    box {
-        Margin 12
-    }
-    participant {
-        Margin 10
-    }
-}
-</style>
 
 skinparam sequence {
     ArrowColor #1E293B
@@ -30,168 +19,108 @@ skinparam sequence {
     ParticipantFontStyle bold
     ActorBorderColor #1D4ED8
     ActorBackgroundColor #DBEAFE
-    ActorFontStyle bold
     GroupBorderColor #1D4ED8
-    GroupBackgroundColor #F8FAFC
     NoteBackgroundColor #FEF9C3
     NoteBorderColor #CA8A04
 }
 
-box "Sender Node (Alice)" #F0F9FF
-    actor "Alice\n(File Sender)" as AliceUser
-    boundary "Alice UI Layer\ncli.py / Web(:8080)" as AliceUI
-    control "Alice FileStreamer\nfile_streamer.py\n(Chunking <= 1400B + SHA-256)" as SenderFS
-    control "Alice ReliableUDP & CC\nreliable_udp.py + congestion_control.py\n(stream_id = 101, cwnd = 8)" as SenderRUDP
+box "Người gửi: Alice (client_id = 1)" #F0F9FF
+    actor "Alice" as AliceUser
+    control "FileStreamer\nfile_streamer.py" as SenderFS
+    control "ReliableUDP + CUBIC\nreliable_udp.py\ncongestion_control.py" as SenderRUDP
 end box
 
-box "UDP Streaming Plane (:5001)" #F8FAFC
-    control "UDP StreamRouter / LAN\nstream_router.py\n(Port 5001, MTU Safe <= 1420B)" as UDPPlane
+box "Server" #F8FAFC
+    control "StreamRouter + ReliableUDP\nstream_router.py\n(UDP :5001)" as Server
 end box
 
-box "Receiver Node (Bob)" #F0FDF4
-    control "Bob ReliableUDP\nreliable_udp.py\n(Selective ACK & Reassembly)" as RecvRUDP
-    control "Bob FileStreamer\nfile_streamer.py\n(AES-256 Decrypt & SHA-256)" as RecvFS
-    database "Bob Disk & Buffer\nOut-of-Order Buffer\n& File Storage" as RecvDisk
-    boundary "Bob UI Layer\ncli.py / Web(:8081)" as BobUI
-    actor "Bob\n(File Receiver)" as BobUser
+box "Người nhận: Bob" #F0FDF4
+    control "ReliableUDP\n(bộ đệm theo stream)" as RecvRUDP
+    control "FileStreamer\n(file tạm + SHA-256)" as RecvFS
+    boundary "Bob UI" as BobUI
 end box
 
-== Khởi Động Lệnh Truyền File Từ Người Dùng ==
-
-AliceUser -> AliceUI : Nhập lệnh `/sendfile bob report.pdf` (4000 bytes)
-activate AliceUser
-activate AliceUI
-AliceUI -> SenderFS : `initiate_file_transfer(target="bob", filepath="report.pdf")`
+AliceUser -> SenderFS : /sendfile bob report.pdf (3000 bytes)
 activate SenderFS
+SenderFS -> SenderFS : stream S = 0x00010003\n3 chunk: 1024 + 1024 + 952 bytes\nsha256 = "a94f..."
 
-group #EFF6FF PHA 1: KHỞI TẠO PHIÊN TRUYỀN FILE & CẤP PHÁT BỘ ĐỆM (FILE_INIT / FILE_ACCEPT)
-    SenderFS -> SenderFS : Đọc file `4000 bytes` -> Chia làm `3 chunks` (`1400B, 1400B, 1200B`)\nTính mã băm toàn cục `SHA-256 = "a94f..."`\nCấp phát luồng độc lập `stream_id = 101`
-
-    SenderFS -> SenderRUDP : `send_reliable(FILE_INIT [0x30], stream_id=101, seq_num=0)`
-    activate SenderRUDP
-    SenderRUDP -> UDPPlane : **Packet(msg_type=FILE_INIT [0x30])**\nflags=EOM|ENC (0x03) | stream_id=101 | seq_num=0\nPayload JSON: `{"file_id": "f01", "filename": "report.pdf", "filesize": 4000, "total_chunks": 3, "sha256": "a94f..."}`
-    activate UDPPlane
-    UDPPlane -> RecvRUDP : Chuyển tiếp `FILE_INIT [0x30]` (`stream_id = 101`)
-    deactivate UDPPlane
-    activate RecvRUDP
-
-    RecvRUDP -> RecvFS : `on_file_init(metadata)`
+group #EFF6FF PHA 1: FILE_INIT / FILE_ACCEPT
+    SenderFS -> SenderRUDP : send(S, FILE_INIT)
+    SenderRUDP -> Server : **FILE_INIT (0x30)** flags=EOM|ENC | stream=S | seq=0\n{"sender": "alice", "recipient": "bob", "filename": "report.pdf",\n"filesize": 3000, "total_chunks": 3, "sha256": "a94f..."}
+    activate Server
+    Server --> SenderRUDP : **PACKET_ACK** stream=S | ack=0
+    Server -> Server : Ghi bảng định tuyến: S = alice -> bob
+    Server -> RecvRUDP : **FILE_INIT** (chặng Server -> Bob) stream=S | seq=0
+    RecvRUDP --> Server : **PACKET_ACK** stream=S | ack=0
+    RecvRUDP -> RecvFS : on_file_init(metadata)
     activate RecvFS
-    RecvFS -> RecvDisk : Cấp phát `out_of_order_buffer[stream_id=101]`
-    activate RecvDisk
-    RecvDisk --> RecvFS : `BufferAllocated(capacity=3 chunks)`
-    deactivate RecvDisk
-
-    RecvFS -> BobUI : Thông báo đang nhận file `"report.pdf" (4000B)` từ Alice
-    activate BobUI
-    BobUI -> BobUser : Hiển thị thanh tiến độ: `Receiving report.pdf [0%]`
-    deactivate BobUI
-
-    RecvFS --> RecvRUDP : Đồng ý nhận file (`FILE_ACCEPT [0x31]`)
-    RecvRUDP --> UDPPlane : **Packet(msg_type=FILE_ACCEPT [0x31])**\nflags=EOM|ACK (0x05) | stream_id=101 | seq_num=0 | ack_num=0\nPayload JSON: `{"file_id": "f01", "accepted": true, "receiver_window_size": 8}`
-    activate UDPPlane
-    UDPPlane --> SenderRUDP : Chuyển tiếp `FILE_ACCEPT [0x31]`
-    deactivate UDPPlane
-    SenderRUDP --> SenderFS : Xác nhận `FILE_ACCEPT` -> Mở cửa sổ trượt `cwnd = INITIAL_WINDOW_SIZE (8)`
+    RecvFS -> RecvFS : Tạo downloads/bob/report.pdf.part
+    RecvFS -> BobUI : Đang nhận report.pdf từ alice [0%]
+    RecvFS -> RecvRUDP : send(S, FILE_ACCEPT)
+    RecvRUDP -> Server : **FILE_ACCEPT (0x31)** flags=EOM|ENC | stream=S (chiều Bob->Alice) | seq=0\n{"accepted": true}
+    Server --> RecvRUDP : **PACKET_ACK** ack=0
+    Server -> SenderRUDP : **FILE_ACCEPT** (chặng Server -> Alice) stream=S | seq=0
+    SenderRUDP --> Server : **PACKET_ACK** ack=0
+    SenderRUDP --> SenderFS : accepted -> bắt đầu gửi, cwnd = 8
 end
 
-group #FEF2F2 PHA 2: BƠM CÁC MẢNH FILE_CHUNK (<= 1400B) TRONG CỬA SỔ TRƯỢT & SỰ CỐ RỚT GÓI seq_num = 2
-    SenderFS -> SenderRUDP : Đẩy 3 mảnh nhị phân (`Chunk #1: 1400B, Chunk #2: 1400B, Chunk #3: 1200B`)\nvào cửa sổ gửi (`in_flight = 3 <= cwnd = 8`)
-
-    SenderRUDP -> UDPPlane : **Packet(msg_type=FILE_CHUNK [0x32])**\n**flags=BIN|ENC (0x12)** | stream_id=101 | **seq_num=1** | payload_len=1400
-    activate UDPPlane
-    UDPPlane -> RecvRUDP : Giao gói `FILE_CHUNK (seq_num = 1, 1400B)`
-    deactivate UDPPlane
-
-    SenderRUDP -[#DC2626]>x UDPPlane : **Packet(msg_type=FILE_CHUNK [0x32])**\n**flags=BIN|ENC (0x12)** | stream_id=101 | **seq_num=2** | payload_len=1400\n❌ **[MẤT GÓI TRÊN ĐƯỜNG TRUYỀN UDP!]**
-
-    SenderRUDP -> UDPPlane : **Packet(msg_type=FILE_CHUNK [0x32])**\n**flags=BIN|ENC|EOM (0x13)** | stream_id=101 | **seq_num=3** | payload_len=1200\n*(Mảnh cuối cùng bật thêm cờ `PacketFlag.EOM = 0x01`)*
-    activate UDPPlane
-    UDPPlane -> RecvRUDP : Giao gói `FILE_CHUNK (seq_num = 3, 1200B, Flag EOM)`
-    deactivate UDPPlane
+group #FEF2F2 PHA 2: GỬI 3 CHUNK TRONG CỬA SỔ (in_flight = 3 < cwnd = 8), MẤT GÓI seq = 2
+    SenderRUDP -> Server : **FILE_CHUNK (0x32)** flags=BIN|ENC (0x12) | stream=S | **seq=1** | len=1052
+    SenderRUDP -[#DC2626]>x Server : **FILE_CHUNK** flags=BIN|ENC | **seq=2** | len=1052\n**MẤT GÓI TRÊN ĐƯỜNG TRUYỀN**
+    SenderRUDP -> Server : **FILE_CHUNK** flags=BIN|ENC|EOM (0x13) | **seq=3** | len=980 (mảnh cuối)
 end
 
-group #FEFCE8 PHA 3: XÁC NHẬN CHỌN LỌC (SELECTIVE ACK) & LƯU ĐỆM OUT-OF-ORDER TẠI BÊN NHẬN
-    RecvRUDP -> RecvRUDP : Kiểm tra 16-bit Checksum gói `seq_num = 1` (Hợp lệ, In-order)
-    RecvRUDP -> RecvDisk : Lưu `seq_num = 1` (1400B) vào vị trí #1
-    activate RecvDisk
-    deactivate RecvDisk
-    RecvRUDP --> SenderRUDP : **Packet(msg_type=PACKET_ACK [0x40])**\nflags=ACK (0x04) | stream_id=101 | **ack_num=1** | len=0
-
-    SenderRUDP -> SenderRUDP : Xóa `seq_num = 1` khỏi `unacked_packets`\nTăng nhẹ `cwnd` theo CUBIC/BBR
-
-    RecvRUDP -> RecvRUDP : Nhận `seq_num = 3` khi chưa có `seq_num = 2` (Out-of-Order!)
-    RecvRUDP -> RecvDisk : Lưu tạm `seq_num = 3` (1200B) vào `out_of_order_buffer[101][3]`
-    activate RecvDisk
-    note right of RecvRUDP
-      **Cơ chế Selective ACK (`reliable_udp.py`):**
-      Bên nhận KHÔNG vứt bỏ gói `seq_num = 3` đến sớm.
-      Gói `#3` được giữ trong `out_of_order_buffer` và phát ngay
-      `PACKET_ACK (ack_num = 3)` để bên gửi không phải truyền lại gói #3!
-    end note
-    deactivate RecvDisk
-
-    RecvRUDP --> SenderRUDP : **Packet(msg_type=PACKET_ACK [0x40])**\nflags=ACK (0x04) | stream_id=101 | **ack_num=3** | len=0
-    SenderRUDP -> SenderRUDP : Xóa `seq_num = 3` khỏi `unacked_packets`\n(Chỉ còn duy nhất `seq_num = 2` đang chờ ACK)
+group #FEFCE8 PHA 3: SERVER ACK TỪNG GÓI, GIỮ GÓI ĐẾN SỚM
+    Server --> SenderRUDP : **PACKET_ACK** stream=S | **ack=1**
+    Server -> Server : seq 1 đúng thứ tự -> chuyển tiếp tới Bob
+    Server --> SenderRUDP : **PACKET_ACK** stream=S | **ack=3**
+    Server -> Server : seq 3 đến sớm (thiếu 2) -> giữ trong bộ đệm stream S
+    SenderRUDP -> SenderRUDP : Xóa 1 và 3 khỏi unacked\n(chỉ còn seq 2 chờ ACK)
 end
 
-group #FFF7ED PHA 4: TIMEOUT 0.5s & CHỈ TRUYỀN LẠI ĐÚNG GÓI BỊ MẤT (SELECTIVE RETRANSMISSION VỚI CỜ RET = 0x08)
-    SenderRUDP -> SenderRUDP : Bộ định thời phát hiện `seq_num = 2` quá hạn\n`RETRANSMIT_TIMEOUT = 0.5s` (`retries[2] = 1 <= MAX_RETRIES = 5`)\n-> `CongestionControl` giảm `cwnd` & bật cờ `PacketFlag.RET (0x08)`
-    activate SenderRUDP #FED7AA
-    note left of SenderRUDP
-      **Selective Retransmission:**
-      Chỉ đóng gói và truyền lại đúng gói `seq_num = 2`
-      với tổ hợp cờ `flags = BIN | ENC | RET (0x1A)`.
-    end note
-    deactivate SenderRUDP
-
-    SenderRUDP -> UDPPlane : **Packet(msg_type=FILE_CHUNK [0x32]) [RETRANSMITTED]**\n**flags=BIN|ENC|RET (0x1A)** | stream_id=101 | **seq_num=2** | payload_len=1400
-    activate UDPPlane
-    UDPPlane -> RecvRUDP : Giao gói truyền lại `FILE_CHUNK (seq_num = 2, Flag RET = 0x08)`
-    deactivate UDPPlane
-
-    RecvRUDP --> SenderRUDP : **Packet(msg_type=PACKET_ACK [0x40])**\nflags=ACK (0x04) | stream_id=101 | **ack_num=2** | len=0
-
-    RecvRUDP -> RecvDisk : Lấp đầy `seq_num = 2` -> Kết hợp với `seq_num = 1` và `seq_num = 3`\ntạo thành chuỗi `4000 bytes` liên tục
-    activate RecvDisk
-    RecvDisk --> RecvFS : Bàn giao `3 chunks` đã sắp xếp đúng thứ tự `1 -> 2 -> 3`
-    deactivate RecvDisk
-    SenderRUDP --> SenderFS : Toàn bộ các mảnh `1..3` đã nhận đủ `PACKET_ACK`!
+group #FFF7ED PHA 4: TIMEOUT 0.5s -> CHỈ GỬI LẠI seq = 2
+    SenderRUDP -> SenderRUDP : seq 2 quá RETRANSMIT_TIMEOUT (lần gửi lại 1/5)\nCUBIC: cwnd = max(2, 8 * 0.7) = 5
+    SenderRUDP -> Server : **FILE_CHUNK** flags=BIN|ENC|RET (0x1A) | stream=S | **seq=2**
+    Server --> SenderRUDP : **PACKET_ACK** stream=S | **ack=2**
+    Server -> Server : Đủ 2, 3 -> giao theo thứ tự, chuyển tiếp tới Bob
 end
 
-group #ECFDF5 PHA 5: KẾT THÚC LUỒNG FILE (FILE_END) & ĐỐI CHIẾU TOÀN VẸN KÉP (SHA-256 VERIFICATION)
-    SenderFS -> SenderRUDP : `send_reliable(FILE_END [0x33], stream_id=101, seq_num=4)`
-    SenderRUDP -> RecvRUDP : **Packet(msg_type=FILE_END [0x33])**\nflags=EOM|ENC (0x03) | stream_id=101 | seq_num=4\nPayload JSON: `{"file_id": "f01", "total_chunks_sent": 3, "sha256": "a94f..."}`
-    RecvRUDP -> RecvFS : `on_file_end(expected_sha256="a94f...")`
+group #F8FAFC CHẶNG SERVER -> BOB (cùng cơ chế: cửa sổ trượt + ACK + gửi lại)
+    Server -> RecvRUDP : **FILE_CHUNK** seq=1, 2, 3 (stream=S)
+    RecvRUDP --> Server : **PACKET_ACK** ack=1, 2, 3
+    RecvRUDP -> RecvFS : giao chunk 1, 2, 3 đúng thứ tự
+    RecvFS -> RecvFS : giải mã AES-GCM, ghi vào file tạm
+    RecvFS -> BobUI : Thanh tiến độ 33% -> 66% -> 100%
+end
 
-    RecvFS -> RecvFS : Giải mã AES-256 trên 3 mảnh\n& Tính mã băm `actual_sha256 = hashlib.sha256(data).hexdigest()`
-
-    alt #DCFCE7 Kiểm tra toàn vẹn kép thành công (actual_sha256 == "a94f...")
-        RecvFS -> RecvDisk : Ghi file hoàn chỉnh `"report.pdf" (4000 bytes)` xuống ổ cứng
-        activate RecvDisk
-        RecvDisk --> RecvFS : `FileSavedSuccess`
-        deactivate RecvDisk
-
-        RecvRUDP --> SenderRUDP : **Packet(msg_type=PACKET_ACK [0x40])**\nflags=ACK (0x04) | stream_id=101 | **ack_num=4** | len=0
-        SenderRUDP --> SenderFS : `TransferCompleted(stream_id=101)`
-        SenderFS --> AliceUI : Cập nhật tiến độ: `100% Completed (SHA-256 Verified)`
-        AliceUI --> AliceUser : Hiển thị: **"Gửi file report.pdf hoàn tất (100%)"**
-
-        RecvFS --> BobUI : Cập nhật tiến độ: `100% Completed`
-        activate BobUI
-        BobUI --> BobUser : Hiển thị: **"Đã nhận file report.pdf an toàn (SHA-256 OK)"**
-        deactivate BobUI
-    else #FEE2E2 Sai lệch mã băm SHA-256 (Data Corruption)
-        RecvFS -> RecvDisk : Xóa file tạm bị hỏng
-        RecvRUDP --> SenderRUDP : **Packet(msg_type=ERROR [0xFF])**\nflags=EOM (0x01) | stream_id=101 | Payload: `{"error": "SHA256_MISMATCH"}`
+group #ECFDF5 PHA 5: FILE_END & KIỂM TRA SHA-256
+    SenderRUDP -> Server : **FILE_END (0x33)** flags=EOM|ENC | stream=S | seq=4\n{"total_chunks": 3, "sha256": "a94f..."}
+    Server --> SenderRUDP : **PACKET_ACK** ack=4
+    Server -> RecvRUDP : **FILE_END** stream=S | seq=4
+    RecvRUDP --> Server : **PACKET_ACK** ack=4
+    RecvRUDP -> RecvFS : on_file_end(sha256)
+    RecvFS -> RecvFS : sha256(file tạm) == "a94f..." ?
+    alt #DCFCE7 Khớp
+        RecvFS -> RecvFS : Đổi tên .part -> report.pdf
+        RecvFS -> BobUI : "Đã nhận report.pdf (SHA-256 OK)"
+        RecvRUDP -> Server : **FILE_END (0x33)** flags=EOM|ENC|ACK | stream=S (chiều Bob->Alice) | seq=1\n{"status": "OK"}
+        Server -> SenderRUDP : **FILE_END|ACK** {"status": "OK"}
+        SenderFS -> AliceUser : "Gửi report.pdf thành công"
+    else #FEE2E2 Không khớp
+        RecvFS -> RecvFS : Xóa file tạm
+        RecvRUDP -> Server : **FILE_END|ACK** {"status": "SHA256_MISMATCH"}
+        Server -> SenderRUDP : **FILE_END|ACK** {"status": "SHA256_MISMATCH"}
+        SenderFS -> AliceUser : "Gửi file thất bại"
     end
+    deactivate Server
 end
 
 deactivate RecvFS
-deactivate RecvRUDP
-deactivate SenderRUDP
 deactivate SenderFS
-deactivate AliceUI
-deactivate AliceUser
+
+note over SenderRUDP, Server
+  Các gói đi ngược chiều (FILE_ACCEPT, FILE_END|ACK) cũng được ACK riêng ở mỗi chặng
+  (ví dụ Alice ACK FILE_ACCEPT), sơ đồ lược bớt một số ACK cho gọn.
+end note
 
 @enduml

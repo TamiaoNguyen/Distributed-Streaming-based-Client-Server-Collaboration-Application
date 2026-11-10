@@ -1,24 +1,13 @@
 @startuml
-title Sơ Đồ Tuần Tự Chi Tiết 2 (BCE Architecture): Nhắn Tin Broadcast/Unicast Mã Hóa AES-256 Song Song Với Heartbeat (5.0s) & Eviction (15.0s)
+title Sơ Đồ Tuần Tự 2: Vòng Đời Tin Nhắn Broadcast / Unicast (UDP :5001), Heartbeat & Phát Hiện Client Rớt Mạng
 
-autonumber "<b>[2.00]"
+autonumber "<b>[00]"
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
 skinparam defaultFontName "Segoe UI"
 skinparam defaultFontSize 12
 skinparam sequenceMessageAlign center
 skinparam responseMessageBelowArrow true
-
-<style>
-sequenceDiagram {
-    box {
-        Margin 12
-    }
-    participant {
-        Margin 10
-    }
-}
-</style>
 
 skinparam sequence {
     ArrowColor #1E293B
@@ -30,175 +19,98 @@ skinparam sequence {
     ParticipantFontStyle bold
     ActorBorderColor #0F766E
     ActorBackgroundColor #CCFBF1
-    ActorFontStyle bold
     GroupBorderColor #0F766E
-    GroupBackgroundColor #F8FAFC
     NoteBackgroundColor #FEF9C3
     NoteBorderColor #CA8A04
 }
 
-box "Client A Node (Alice)" #F0F9FF
-    actor "Alice\n(Sender)" as AliceUser
-    boundary "Alice UI Layer\ncli.py / Web(:8080)" as AliceUI
-    control "Alice Messaging & Core\nmessaging_service.py\n+ crypto.py (UDP:54321)" as AliceCore
+box "Client Alice (client_id = 1)" #F0F9FF
+    actor "Alice" as AliceUser
+    control "Alice Core\nmessaging_service.py\nreliable_udp.py" as AliceCore
 end box
 
-box "Server / Tracker Node (UDP Port 5001)" #F0FDF4
-    control "UDP StreamRouter\nstream_router.py\n+ error_handler.py (:5001)" as Router
-    database "AuthTracker Registry\nauth_tracker.py\n(Active Peer Registry + Reaper)" as TrackerDB
+box "Server" #F0FDF4
+    control "StreamRouter\nstream_router.py\n(UDP :5001)" as Router
+    database "AuthTracker\nauth_tracker.py\n(+ luồng Reaper)" as TrackerDB
+    control "ConnectionManager\n(TCP :5000)" as ConnMgr
 end box
 
-box "Client B Node (Bob)" #FFF7ED
-    control "Bob Messaging & Core\nmessaging_service.py\n+ crypto.py (UDP:54322)" as BobCore
-    boundary "Bob UI Layer\ncli.py / Web(:8081)" as BobUI
-    actor "Bob\n(Receiver)" as BobUser
+box "Client Bob" #FFF7ED
+    control "Bob Core" as BobCore
+    boundary "Bob UI" as BobUI
 end box
 
-box "Client C Node (Charlie)" #FEF2F2
-    control "Charlie Messaging & Core\nmessaging_service.py\n+ crypto.py (UDP:54323)" as CharlieCore
-    boundary "Charlie UI Layer\ncli.py / Web(:8082)" as CharlieUI
-    actor "Charlie\n(Receiver)" as CharlieUser
+box "Client Charlie" #FEF2F2
+    control "Charlie Core" as CharlieCore
 end box
 
-par #ECFDF5 LUỒNG NỀN 1: DUY TRÌ KẾT NỐI ĐỊNH KỲ (HEARTBEAT_INTERVAL = 5.0s)
-    loop Định kỳ mỗi HEARTBEAT_INTERVAL = 5.0 giây
-        AliceCore -> Router : **Packet(msg_type=HEARTBEAT [0x12])**\nflags=EOM (0x01) | stream_id=0 | seq_num=10 | Payload: `{"username": "alice"}`
-        activate AliceCore
-        activate Router
-        BobCore -> Router : **Packet(msg_type=HEARTBEAT [0x12])**\nflags=EOM (0x01) | stream_id=0 | seq_num=12 | Payload: `{"username": "bob"}`
-        activate BobCore
-        CharlieCore -> Router : **Packet(msg_type=HEARTBEAT [0x12])**\nflags=EOM (0x01) | stream_id=0 | seq_num=8 | Payload: `{"username": "charlie"}`
-        activate CharlieCore
+group #ECFDF5 LUỒNG NỀN: HEARTBEAT (mỗi HEARTBEAT_INTERVAL = 5s, không cần ACK)
+    AliceCore -> Router : **HEARTBEAT (0x12)** flags=NONE | stream=0 | payload rỗng
+    BobCore -> Router : **HEARTBEAT (0x12)**
+    CharlieCore -> Router : **HEARTBEAT (0x12)**
+    Router -> TrackerDB : touch(địa chỉ nguồn) -> last_seen = now
+end
 
-        Router -> TrackerDB : `update_heartbeat("alice", "bob", "charlie", now)`
-        activate TrackerDB
-        TrackerDB --> Router : Đã làm mới `last_seen_timestamp` trong vùng khóa `RLock`
-        deactivate TrackerDB
-        deactivate CharlieCore
-        deactivate BobCore
-        deactivate Router
-        deactivate AliceCore
+group #EFF6FF A. MSG_BROADCAST (0x20): Alice -> Server -> mọi người
+    AliceUser -> AliceCore : /broadcast Xin chào cả nhóm!
+    AliceCore -> AliceCore : Luồng chat broadcast: stream = 0x00010001\nseq tiếp theo = 0, mã hóa AES -> cờ ENC
+    AliceCore -> Router : **MSG_BROADCAST (0x20)**\nflags=EOM|ENC (0x03) | stream=0x00010001 | seq=0\nPayload AES: {"sender": "alice", "recipient": "ALL", "content": "Xin chào cả nhóm!"}
+    activate Router
+    Router --> AliceCore : **PACKET_ACK (0x40)** flags=ACK | stream=0x00010001 | ack=0
+    note right of AliceCore
+      Chặng 1 (Alice -> Server) đã xong.
+      Nếu ACK không về sau 0.5s, Alice gửi lại
+      với flags=EOM|ENC|RET (0x0B).
+    end note
+    Router -> TrackerDB : danh sách online trừ alice
+    TrackerDB --> Router : [bob, charlie]
+    Router -> BobCore : **MSG_BROADCAST** (chặng 2, phiên ReliableUDP Server->Bob)\nflags=EOM|ENC | stream=0x00010001 | seq=0
+    Router -> CharlieCore : **MSG_BROADCAST** (chặng 2, phiên Server->Charlie)\nflags=EOM|ENC | stream=0x00010001 | seq=0
+    BobCore --> Router : **PACKET_ACK** stream=0x00010001 | ack=0
+    CharlieCore --> Router : **PACKET_ACK** stream=0x00010001 | ack=0
+    deactivate Router
+    BobCore -> BobCore : Kiểm tra checksum, giải mã AES-GCM
+    BobCore -> BobUI : [Global][alice]: Xin chào cả nhóm!
+end
+
+group #F5F3FF B. MSG_UNICAST (0x21): Alice -> Server -> Bob
+    AliceUser -> AliceCore : /msg bob Chuẩn bị nhận file nhé!
+    AliceCore -> AliceCore : Luồng DM với bob: stream = 0x00010002, seq = 0
+    AliceCore -> Router : **MSG_UNICAST (0x21)**\nflags=EOM|ENC | stream=0x00010002 | seq=0\nPayload AES: {"sender": "alice", "recipient": "bob", "content": "..."}
+    activate Router
+    Router --> AliceCore : **PACKET_ACK** stream=0x00010002 | ack=0
+    Router -> Router : Giải mã để đọc "recipient"
+    Router -> TrackerDB : lookup("bob")
+    alt #DCFCE7 bob đang online
+        TrackerDB --> Router : (192.168.1.11, 54322)
+        Router -> BobCore : **MSG_UNICAST** flags=EOM|ENC | stream=0x00010002 | seq=0
+        BobCore --> Router : **PACKET_ACK** stream=0x00010002 | ack=0
+        BobCore -> BobUI : [DM từ alice]: Chuẩn bị nhận file nhé!
+    else #FEE2E2 bob không online
+        TrackerDB --> Router : không tìm thấy
+        Router -> ConnMgr : gửi lỗi cho alice
+        ConnMgr -> AliceCore : **[TCP] ERROR (0xFF)** flags=EOM|ENC\n{"code": "PEER_NOT_FOUND", "stream_id": 65538}
     end
-
-else #EFF6FF LUỒNG 2: NHẮN TIN TOÀN CỤC (MSG_BROADCAST = 0x20) MÃ HÓA AES-256 (ENC = 0x02)
-    AliceUser -> AliceUI : Nhập lệnh `/broadcast Xin chào cả nhóm!`
-    activate AliceUser
-    activate AliceUI
-    AliceUI -> AliceCore : `send_broadcast(content="Xin chào cả nhóm!")`
-    activate AliceCore
-
-    AliceCore -> AliceCore : Cấp phát `stream_id = 10`, `seq_num = 1`\nMã hóa AES-256 (`DEFAULT_AES_KEY`) -> Bật cờ `ENC (0x02)`
-    AliceCore -> Router : **Packet(msg_type=MSG_BROADCAST [0x20])**\nmagic=b"NS" | **flags=EOM|ENC (0x03)** | stream_id=10 | seq_num=1\nPayload AES-256: `{"sender": "alice", "recipient": "ALL", "content": "Xin chào cả nhóm!"}`
-    activate Router
-
-    Router --> AliceCore : **Packet(msg_type=PACKET_ACK [0x40])**\nflags=ACK (0x04) | stream_id=10 | ack_num=1 | len=0
-    AliceCore --> AliceUI : Đánh dấu tin nhắn `stream_id=10` đã gửi (`DELIVERED_TO_SERVER`)
-
-    Router -> TrackerDB : `get_broadcast_targets(exclude="alice")`
-    activate TrackerDB
-    TrackerDB --> Router : Danh sách đích: `[bob (:54322), charlie (:54323)]`
-    deactivate TrackerDB
-
-    Router -> BobCore : **Forward Packet(msg_type=MSG_BROADCAST [0x20])**\nflags=EOM|ENC (0x03) | stream_id=10 | seq_num=1
-    activate BobCore
-    Router -> CharlieCore : **Forward Packet(msg_type=MSG_BROADCAST [0x20])**\nflags=EOM|ENC (0x03) | stream_id=10 | seq_num=1
-    activate CharlieCore
-
-    BobCore --> Router : **Packet(PACKET_ACK [0x40])** | flags=ACK (0x04) | stream_id=10 | ack_num=1
-    CharlieCore --> Router : **Packet(PACKET_ACK [0x40])** | flags=ACK (0x04) | stream_id=10 | ack_num=1
     deactivate Router
-
-    ' Phía Bob nhận và hiển thị
-    BobCore -> BobCore : Kiểm tra Checksum 16-bit\n& Giải mã AES-256 (`Flag ENC = 0x02`)
-    BobCore -> BobUI : Đẩy tin nhắn vào `ui_event_queue`
-    activate BobUI
-    BobUI -> BobUser : Hiển thị Global Chat:\n`[Broadcast][alice]: Xin chào cả nhóm!`
-    deactivate BobUI
-    deactivate BobCore
-
-    ' Phía Charlie nhận và hiển thị
-    CharlieCore -> CharlieCore : Kiểm tra Checksum 16-bit\n& Giải mã AES-256 (`Flag ENC = 0x02`)
-    CharlieCore -> CharlieUI : Đẩy tin nhắn vào `ui_event_queue`
-    activate CharlieUI
-    CharlieUI -> CharlieUser : Hiển thị Global Chat:\n`[Broadcast][alice]: Xin chào cả nhóm!`
-    deactivate CharlieUI
-    deactivate CharlieCore
-
-    deactivate AliceCore
-    deactivate AliceUI
-    deactivate AliceUser
-
-else #F5F3FF LUỒNG 3: NHẮN TIN RIÊNG TƯ (MSG_UNICAST = 0x21) MÃ HÓA AES-256 (ENC = 0x02)
-    AliceUser -> AliceUI : Nhập lệnh `/msg bob Bob ơi, chuẩn bị nhận file nhé!`
-    activate AliceUser
-    activate AliceUI
-    AliceUI -> AliceCore : `send_unicast(target="bob", content="Bob ơi, chuẩn bị nhận file nhé!")`
-    activate AliceCore
-
-    AliceCore -> AliceCore : Cấp phát `stream_id = 11`, `seq_num = 1`\nMã hóa AES-256 (`Flag ENC = 0x02`)
-    AliceCore -> Router : **Packet(msg_type=MSG_UNICAST [0x21])**\nmagic=b"NS" | **flags=EOM|ENC (0x03)** | stream_id=11 | seq_num=1\nPayload AES-256: `{"sender": "alice", "recipient": "bob", "content": "Bob ơi, chuẩn bị nhận file nhé!"}`
-    activate Router
-
-    Router --> AliceCore : **Packet(msg_type=PACKET_ACK [0x40])**\nflags=ACK (0x04) | stream_id=11 | ack_num=1 | len=0
-
-    Router -> TrackerDB : `lookup_peer_endpoint(username="bob")`
-    activate TrackerDB
-    TrackerDB --> Router : Trả về endpoint của Bob: `("192.168.1.11", 54322)`
-    deactivate TrackerDB
-
-    Router -> BobCore : **Route Unicast Packet(msg_type=MSG_UNICAST [0x21])**\nflags=EOM|ENC (0x03) | stream_id=11 | seq_num=1
-    activate BobCore
-    note right of BobCore
-      **Bảo mật Unicast:**
-      Chỉ đúng Bob nhận được gói tin trên `stream_id = 11`.
-      Bob kiểm tra `Flag ENC (0x02)`, giải mã AES-256
-      và đẩy lên giao diện ngay lập tức.
-    end note
-
-    BobCore --> Router : **Packet(PACKET_ACK [0x40])**\nflags=ACK (0x04) | stream_id=11 | ack_num=1 | len=0
-    deactivate Router
-
-    BobCore -> BobUI : `notify_private_message(from="alice", text=...)`
-    activate BobUI
-    BobUI -> BobUser : Hiển thị Private Chat:\n`[DM từ alice]: Bob ơi, chuẩn bị nhận file nhé!`
-    deactivate BobUI
-    deactivate BobCore
-    deactivate AliceCore
-    deactivate AliceUI
-    deactivate AliceUser
 end
 
-group #FEE2E2 LUỒNG 4: PHÁT HIỆN CLIENT RỚT MẠNG ĐỘT NGỘT & THU HỒI PHIÊN (CLIENT_TIMEOUT = 15.0s)
-    note over CharlieCore, CharlieUser #FECACA
-      ❌ **Sự cố: Charlie bị rớt mạng đột ngột (Crash / Mất Wi-Fi)**
-      Ngừng phát `HEARTBEAT (0x12)` quá 3 chu kỳ (`> CLIENT_TIMEOUT = 15.0s`)
+group #FEE2E2 C. CHARLIE RỚT MẠNG ĐỘT NGỘT (không gửi DISCONNECT)
+    note over CharlieCore #FECACA
+      Charlie mất Wi-Fi: không còn HEARTBEAT.
     end note
-
-    TrackerDB -> TrackerDB : **Reaper Thread** quét định kỳ:\nPhát hiện `(now - charlie.last_seen) > 15.0s`
+    TrackerDB -> TrackerDB : Reaper (mỗi 1s):\nnow - charlie.last_seen > CLIENT_TIMEOUT (15s)
     activate TrackerDB #FCA5A5
-    TrackerDB -> Router : `evict_expired_client(username="charlie")`
-    activate Router
-
-    Router -> Router : `error_handler.py` cô lập lỗi, đóng Socket của Charlie\n& giải phóng bộ đệm mà không làm sập Server
-
-    Router -> AliceCore : **Packet(msg_type=PEER_LIST [0x11])**\nflags=EOM (0x01) | stream_id=0 | seq_num=15\nPayload JSON: `{"active_peers": [{"username": "alice"}, {"username": "bob"}]}`
-    activate AliceCore
-    Router -> BobCore : **Packet(msg_type=PEER_LIST [0x11])**\nflags=EOM (0x01) | stream_id=0 | seq_num=15\nPayload JSON: `{"active_peers": [{"username": "alice"}, {"username": "bob"}]}`
-    activate BobCore
-    deactivate Router
+    TrackerDB -> ConnMgr : evict("charlie")
     deactivate TrackerDB
-
-    AliceCore -> AliceUI : Cập nhật danh sách Peer (`charlie` OFFLINE)
-    activate AliceUI
-    AliceUI -> AliceUser : Hiển thị: **"Charlie đã mất kết nối (Timeout 15.0s)"**
-    deactivate AliceUI
-    deactivate AliceCore
-
-    BobCore -> BobUI : Cập nhật danh sách Peer (`charlie` OFFLINE)
-    activate BobUI
-    BobUI -> BobUser : Hiển thị: **"Charlie đã mất kết nối (Timeout 15.0s)"**
-    deactivate BobUI
-    deactivate BobCore
+    ConnMgr -> ConnMgr : Đóng TCP của charlie trong try/except\n(bỏ qua BrokenPipe / ConnectionReset),\nhủy các phiên ReliableUDP tới charlie
+    ConnMgr -> AliceCore : **[TCP] PEER_LIST (0x11)** {"peers": [alice, bob]}
+    ConnMgr -> BobCore : **[TCP] PEER_LIST (0x11)** {"peers": [alice, bob]}
+    BobCore -> BobUI : "charlie đã offline"
 end
+
+note over AliceCore, CharlieCore
+  Nếu tiến trình Charlie bị kill (thay vì mất mạng), TCP bị reset ngay
+  -> ConnectionManager phát hiện tức thì, không cần chờ 15s.
+end note
 
 @enduml
