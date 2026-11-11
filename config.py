@@ -11,6 +11,7 @@ import os
 # ---------------------------------------------------------------------------
 # Mạng
 # ---------------------------------------------------------------------------
+PROTOCOL_VERSION = "1.0"     # Phiên bản giao thức, kiểm tra trong HANDSHAKE_SYN
 SERVER_HOST = "127.0.0.1"    # Địa chỉ Client dùng để kết nối Server (đổi thành IP LAN, ví dụ 192.168.1.x)
 SERVER_BIND_HOST = "0.0.0.0" # Địa chỉ Server lắng nghe (mọi card mạng)
 TCP_CONTROL_PORT = 5000      # TCP: Handshake, Auth, PEER_LIST, DISCONNECT, ERROR
@@ -49,6 +50,7 @@ MAX_RETRIES = 5              # Gửi lại quá số lần này -> hủy luồng
 HEARTBEAT_INTERVAL = 5.0     # Chu kỳ Client gửi HEARTBEAT qua UDP (giây)
 CLIENT_TIMEOUT = 15.0        # Quá thời gian này không có HEARTBEAT -> Server xóa Client
 REAPER_INTERVAL = 1.0        # Chu kỳ luồng Reaper trên Server quét Client hết hạn (giây)
+HANDSHAKE_TIMEOUT = 10.0     # Thời gian tối đa cho Handshake + Auth trên TCP (chống client treo kết nối)
 FILE_ACCEPT_TIMEOUT = 10.0   # Thời gian chờ FILE_ACCEPT từ người nhận (giây)
 
 # ---------------------------------------------------------------------------

@@ -46,6 +46,7 @@ BTL1-MMT/
 ├── protocol/                     # Tầng giao thức dùng chung Client & Server
 │   ├── packet.py                 # Header 20B, MessageType, PacketFlag, checksum, TCPStreamBuffer
 │   ├── crypto.py                 # Mã hóa / giải mã AES-256-GCM
+│   ├── tcp_channel.py            # Bọc socket TCP: gửi an toàn đa luồng, nhận từng Packet
 │   ├── stream_multiplexer.py     # Tách luồng theo stream_id (chống HoL blocking)
 │   ├── reliable_udp.py           # Sliding window, ACK từng gói, gửi lại có chọn lọc
 │   └── congestion_control.py     # CUBIC đơn giản hóa
@@ -71,6 +72,8 @@ BTL1-MMT/
 │   └── sequence_diagrams/        # diagrams.md, scenarios.md, scenario_1..4.puml
 └── tests/
     ├── test_packet_serialization.py
+    ├── test_crypto.py
+    ├── test_control_plane.py
     ├── test_udp_reliability.py
     └── simulate_lan_clients.py
 ```
@@ -145,6 +148,16 @@ python3 -m client.main --username carol --ui cli
 python3 -m unittest tests.test_packet_serialization -v
 ```
 Kiểm tra header 20 B, checksum phát hiện lỗi bit, gói thiếu/thừa byte, `TCPStreamBuffer` với gói dính nhau và gói bị cắt nhỏ.
+
+```bash
+python3 -m unittest tests.test_crypto -v
+```
+Kiểm tra AES-256-GCM: mã hóa/giải mã, nonce ngẫu nhiên, phát hiện payload hoặc nonce bị sửa, từ chối gói nhạy cảm không mã hóa, nội dung không lộ trên dây.
+
+```bash
+python3 -m unittest tests.test_control_plane -v
+```
+Chạy Server thật trên cổng ngẫu nhiên: handshake, đăng nhập (trùng tên, sai mật khẩu), `PEER_LIST`, ngắt kết nối chủ động/đột ngột, loại Client mất HEARTBEAT, 15 Client đồng thời.
 
 ```bash
 python3 -m unittest tests.test_udp_reliability -v

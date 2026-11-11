@@ -202,7 +202,7 @@ class Packet:
         )
 
     def get_json(self) -> dict:
-        """Giải mã payload JSON. Nếu gói có cờ ENC, phải giải mã AES trước khi gọi hàm này."""
+        """Giải mã payload JSON. Nếu gói có cờ ENC, giải mã AES trước khi gọi hàm này."""
         return json.loads(self.payload.decode("utf-8"))
 
     def has_flag(self, flag: PacketFlag) -> bool:
