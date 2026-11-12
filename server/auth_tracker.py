@@ -29,7 +29,6 @@ class PeerInfo:
     udp_port: int
     session_id: str
     channel: TCPChannel = field(repr=False)
-    login_time: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.monotonic)
     ready: bool = False   # True sau khi đã gửi AUTH_RES OK (mới được nhận PEER_LIST)
 

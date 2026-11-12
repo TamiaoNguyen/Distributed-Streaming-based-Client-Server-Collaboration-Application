@@ -13,7 +13,7 @@ Giao thức tầng ứng dụng tự thiết kế với header nhị phân cố 
 3. **Truyền file tin cậy qua UDP:** cắt chunk 1024 B, gửi theo cửa sổ trượt, chỉ gửi lại gói mất (cờ `RET`), kiểm tra SHA-256 toàn file.
 4. **Chịu lỗi kết nối:** heartbeat 5 s, Server loại Client sau 15 s im lặng hoặc khi TCP bị đóng; lỗi một Client không làm sập Server.
 5. **Mã hóa:** payload mã hóa **AES-256-GCM** (thư viện `cryptography`, cờ `ENC`).
-6. **Giao diện:** Web UI (HTML + JavaScript thuần) phục vụ bởi một HTTP server tự viết bằng socket tại `127.0.0.1:8080`; kèm CLI để test nhanh bằng nhiều terminal.
+6. **Giao diện:** CLI để test nhanh bằng nhiều terminal; Web UI *(đang làm)* (HTML + JavaScript thuần) phục vụ bởi một HTTP server tự viết bằng socket tại `127.0.0.1:8080`.
 
 ---
 
@@ -69,11 +69,12 @@ BTL1-MMT/
 │   ├── system_architecture.md / .puml
 │   ├── challenges_and_solutions.md
 │   ├── protocol_specification/   # specification.md, state_diagrams.md, state_diagram_1/2.puml
-│   └── sequence_diagrams/        # diagrams.md, scenarios.md, scenario_1..4.puml
+│   └── sequence_diagrams/        # diagrams.md (sơ đồ + diễn giải), scenario_1..4.puml
 └── tests/
     ├── test_packet_serialization.py
     ├── test_crypto.py
     ├── test_control_plane.py
+    ├── test_messaging_files.py
     ├── test_udp_reliability.py
     └── simulate_lan_clients.py
 ```
@@ -122,7 +123,17 @@ python3 -m server.main
 ```
 Server lắng nghe TCP `5000`, UDP `5001` và UDP `5002` trên mọi card mạng (`0.0.0.0`).
 
-### Bước 2: Client bằng Web UI (Step 9)
+> **Lỗi `Address already in use` ở cổng TCP 5000 trên macOS:** từ macOS Monterey, **AirPlay Receiver** (tiến trình `ControlCenter`) chiếm cổng 5000 (kiểm tra: `lsof -nP -iTCP:5000 -sTCP:LISTEN`). Cách xử lý: tắt *System Settings → General → AirDrop & Handoff → AirPlay Receiver*, **hoặc** chạy Server với `--tcp-port 6000` và thêm `--tcp-port 6000` cho mọi Client (Client dùng `--discover` thì tự nhận cổng, không cần thêm).
+
+### Bước 2: Client bằng CLI
+```bash
+python3 -m client.main --username carol --ui cli
+```
+- Kết nối tới máy khác: thêm `--server 192.168.1.5`; hoặc dùng `--discover` để tự tìm Server bằng UDP broadcast.
+- Lệnh CLI: gõ thẳng nội dung (hoặc `/broadcast <nội dung>`) để chat chung, `/msg <user> <nội dung>`, `/sendfile <user> <đường dẫn>` (đường dẫn có dấu cách thì đặt trong `"..."`), `/transfers` (tiến độ file), `/peers`, `/status` (thống kê UDP: số gói gửi, gửi lại, fast retransmit, gói trùng), `/help`, `/quit`.
+- File nhận được lưu tại `downloads/<username>/` (đổi bằng `--download-dir`). File trùng tên được lưu thành `ten (1).ext`.
+
+### Bước 2 (cách khác): Client bằng Web UI (Step 9) — *đang làm, chưa chạy được*
 Mỗi Client chạy trong một terminal riêng và dùng một cổng HTTP riêng:
 ```bash
 python3 -m client.main --username alice --ui web --http-port 8080
@@ -132,13 +143,13 @@ python3 -m client.main --username bob --ui web --http-port 8081
 ```
 Mở trình duyệt tại `http://127.0.0.1:8080` (Alice) và `http://127.0.0.1:8081` (Bob). Giao diện hiển thị tin nhắn, danh sách người online, thanh tiến độ file và trạng thái mạng.
 
-### Bước 2 (cách khác): Client bằng CLI
+### Demo truyền tin cậy khi mạng mất gói
+Thêm `--loss-rate` cho cả Server và Client để cố ý bỏ một tỷ lệ gói UDP khi gửi (gồm cả ACK):
 ```bash
-python3 -m client.main --username carol --ui cli
+python3 -m server.main --loss-rate 0.05
+python3 -m client.main --username alice --loss-rate 0.05
 ```
-- Kết nối tới máy khác: thêm `--server 192.168.1.5`; hoặc dùng `--discover` để tự tìm Server bằng UDP broadcast.
-- Lệnh CLI: `/peers`, `/broadcast <nội dung>`, `/msg <user> <nội dung>`, `/sendfile <user> <đường dẫn>`, `/status` (cwnd, số gói chờ ACK, số lần gửi lại), `/quit`.
-- File nhận được lưu tại `downloads/<username>/`.
+Tin nhắn và file vẫn đến đủ, đúng thứ tự; SHA-256 của file nhận được khớp với file gốc. Xem số lần gửi lại bằng `/status`. Nên dùng tỷ lệ ≤ 0.1 (xem `specification.md` mục 5.4).
 
 ---
 
@@ -162,12 +173,19 @@ Chạy Server thật trên cổng ngẫu nhiên: handshake, đăng nhập (trùn
 ```bash
 python3 -m unittest tests.test_udp_reliability -v
 ```
-Kiểm tra `ReliableUDP` trên kênh giả lập mất gói/đảo thứ tự: gửi lại có chọn lọc, không bị HoL blocking giữa hai luồng.
+Kiểm tra `ReliableUDP`, `StreamMultiplexer`, CUBIC: 300 gói qua kênh mất 10% vẫn đến đủ, đúng thứ tự, không trùng; chỉ gói mất mới bị gửi lại; Fast Retransmit không phải chờ timeout; mất gói ở luồng file không chặn luồng chat (HoL); cửa sổ giới hạn số gói đang bay; luồng hỏng sau `MAX_RETRIES`.
+
+```bash
+python3 -m unittest tests.test_messaging_files -v
+```
+Server + Client thật, mất 5% gói ở mọi chặng: broadcast/unicast đúng người nhận và đúng thứ tự, Server chặn người nhận không tồn tại và `sender` giả mạo; file 300 KB đến nguyên vẹn (SHA-256), file rỗng, trùng tên, tin nhắn không bị chặn khi đang gửi file 1 MB, người nhận rời phòng giữa chừng thì phiên bị hủy và file tạm bị xóa.
+
+Chạy toàn bộ: `python3 -m unittest discover -s tests -v`
 
 ```bash
 python3 -m tests.simulate_lan_clients --clients 15 --loss-rate 0.05
 ```
-Chạy 15 Client ảo song song: đăng nhập, chat, gửi file, một số Client ngắt đột ngột; Server phải tiếp tục chạy.
+*(Đang làm.)* Chạy 15 Client ảo song song: đăng nhập, chat, gửi file, một số Client ngắt đột ngột; Server phải tiếp tục chạy.
 
 Ngoài ra, có thể kiểm thử thủ công bằng cách mở nhiều cửa sổ terminal như ở Mục 4.
 
@@ -185,7 +203,7 @@ Ngoài ra, có thể kiểm thử thủ công bằng cách mở nhiều cửa s�
 | 6 | Truyền file chunk qua UDP không lỗi | `file_streamer.py`, `reliable_udp.py`, SHA-256 |
 | 7 | Xử lý timeout, broken pipe, client thoát | `error_handler.py`, heartbeat + Reaper |
 | 8 | Mã hóa payload bằng thư viện chuẩn | `crypto.py` (AES-256-GCM, `cryptography`) |
-| 9 | HTTP UI + JavaScript phía client | `local_http_server.py` + `ui/web/` |
+| 9 | HTTP UI + JavaScript phía client | `local_http_server.py` + `ui/web/` *(đang làm)* |
 | 10 | Code sạch, test mô phỏng LAN | `tests/` |
 
 ---
@@ -197,5 +215,5 @@ Các file Markdown/PlantUML này là nguồn để xuất **báo cáo PDF** theo
 1. [Kiến trúc hệ thống](docs/system_architecture.md) · sơ đồ [`system_architecture.puml`](docs/system_architecture.puml)
 2. [Đặc tả giao thức](docs/protocol_specification/specification.md): header 20 B, cờ, 16 loại bản tin, payload schema, cơ chế tin cậy, mã hóa
 3. [Máy trạng thái](docs/protocol_specification/state_diagrams.md): [`state_diagram_1.puml`](docs/protocol_specification/state_diagram_1.puml) (phiên Client), [`state_diagram_2.puml`](docs/protocol_specification/state_diagram_2.puml) (gửi file)
-4. [Sơ đồ tuần tự](docs/sequence_diagrams/diagrams.md) + [diễn giải](docs/sequence_diagrams/scenarios.md): kết nối, vòng đời tin nhắn, vòng đời file, chống HoL blocking
+4. [Sơ đồ tuần tự + diễn giải](docs/sequence_diagrams/diagrams.md): kết nối, vòng đời tin nhắn, vòng đời file, chống HoL blocking
 5. [Thách thức & giải pháp](docs/challenges_and_solutions.md) (khoảng 1 trang)

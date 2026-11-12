@@ -37,11 +37,12 @@ UDP_RECV_SIZE = 2048         # Bộ đệm recvfrom() trên UDP (lớn hơn 1 da
 # Sliding Window, Retransmission & Congestion Control (CUBIC)
 # ---------------------------------------------------------------------------
 INITIAL_WINDOW_SIZE = 8      # cwnd khởi điểm (số gói được gửi khi chưa nhận ACK)
-MIN_WINDOW_SIZE = 2          # cwnd không giảm dưới ngưỡng này khi mất gói
+MIN_WINDOW_SIZE = 4          # cwnd không giảm dưới ngưỡng này (>= FAST_RETRANSMIT_THRESHOLD + 1 để Fast Retransmit luôn hoạt động)
 MAX_WINDOW_SIZE = 64         # Trần cwnd, đồng thời là cửa sổ nhận cố định (flow control)
 CUBIC_BETA = 0.7             # Hệ số giảm cửa sổ khi mất gói: cwnd = cwnd * 0.7
 CUBIC_C = 0.4                # Hằng số tăng trưởng của hàm bậc ba CUBIC
 RETRANSMIT_TIMEOUT = 0.5     # Thời gian chờ ACK trước khi gửi lại (giây, cố định)
+FAST_RETRANSMIT_THRESHOLD = 3 # Có >= 3 gói SAU gói s đã được ACK mà s chưa có ACK -> coi s đã mất, gửi lại ngay
 MAX_RETRIES = 5              # Gửi lại quá số lần này -> hủy luồng (stream) và báo lỗi
 
 # ---------------------------------------------------------------------------
@@ -50,6 +51,7 @@ MAX_RETRIES = 5              # Gửi lại quá số lần này -> hủy luồng
 HEARTBEAT_INTERVAL = 5.0     # Chu kỳ Client gửi HEARTBEAT qua UDP (giây)
 CLIENT_TIMEOUT = 15.0        # Quá thời gian này không có HEARTBEAT -> Server xóa Client
 REAPER_INTERVAL = 1.0        # Chu kỳ luồng Reaper trên Server quét Client hết hạn (giây)
+DISCOVERY_TIMEOUT = 2.0      # Client chờ PEER_DISCOVER|ACK tối đa (giây) khi chạy --discover
 HANDSHAKE_TIMEOUT = 10.0     # Thời gian tối đa cho Handshake + Auth trên TCP (chống client treo kết nối)
 FILE_ACCEPT_TIMEOUT = 10.0   # Thời gian chờ FILE_ACCEPT từ người nhận (giây)
 

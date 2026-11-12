@@ -15,7 +15,8 @@ import unittest
 
 from client.core_client import ClientState, ConnectionFailed, CoreClient
 from server.auth_tracker import PeerRegistry
-from server.connection_manager import ConnectionManager
+from client.core_client import discover_server
+from server.connection_manager import ConnectionManager, DiscoveryResponder
 from server.stream_router import StreamRouter
 
 logging.disable(logging.CRITICAL)   # tắt log khi chạy test
@@ -177,6 +178,22 @@ class TestHeartbeatTimeout(ServerTestCase):
         self.assertTrue(wait_until(lambda: self.registry.get("bob") is None, timeout=4.0))
         self.assertTrue(wait_until(lambda: bob.state == ClientState.DISCONNECTED))
         self.assertTrue(wait_until(lambda: self.names(alice) == ["alice"]))
+
+
+class TestDiscovery(unittest.TestCase):
+    def test_discover_server_on_localhost(self):
+        responder = DiscoveryResponder("127.0.0.1", 0, tcp_port=5555, udp_stream_port=5556)
+        responder.start()
+        self.addCleanup(responder.stop)
+        self.assertEqual(discover_server(timeout=2.0, port=responder.port, targets=("127.0.0.1",)),
+                         ("127.0.0.1", 5555))
+
+    def test_no_server_returns_none(self):
+        free = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+        free.close()                                   # cổng không có ai lắng nghe
+        self.assertIsNone(discover_server(timeout=0.3, port=port, targets=("127.0.0.1",)))
 
 
 if __name__ == "__main__":

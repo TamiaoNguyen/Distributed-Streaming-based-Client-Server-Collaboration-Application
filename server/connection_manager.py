@@ -7,6 +7,9 @@ Mô hình đồng thời: 1 luồng accept() + mỗi Client 1 luồng riêng (th
 Vòng đời một kết nối (xem docs/protocol_specification/state_diagrams.md):
     HANDSHAKE_SYN -> HANDSHAKE_ACK -> AUTH_REQ -> AUTH_RES(OK) -> ONLINE -> (DISCONNECT | đóng TCP | timeout)
 Khi một Client vào hoặc rời phòng, Server đẩy PEER_LIST mới cho mọi Client đang online.
+
+DiscoveryResponder (UDP :5002, tùy chọn): trả lời PEER_DISCOVER do Client broadcast trong LAN để
+Client tìm được địa chỉ Server mà không cần gõ --server <IP>.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import logging
 import secrets
 import socket
 import threading
+from typing import Callable
 
 import config
 from protocol.crypto import open_json, seal_json
@@ -38,6 +42,7 @@ class ConnectionManager:
         udp_stream_port: int = config.UDP_STREAM_PORT,
         heartbeat_interval: float = config.HEARTBEAT_INTERVAL,
         client_timeout: float = config.CLIENT_TIMEOUT,
+        on_peer_removed: Callable[[PeerInfo], None] | None = None,
     ):
         self.registry = registry
         self.host = host
@@ -45,6 +50,7 @@ class ConnectionManager:
         self.udp_stream_port = udp_stream_port
         self.heartbeat_interval = heartbeat_interval
         self.client_timeout = client_timeout
+        self.on_peer_removed = on_peer_removed   # StreamRouter.on_peer_left: dọn trạng thái UDP, hủy phiên file
 
         self._listener: socket.socket | None = None
         self._stop = threading.Event()
@@ -128,6 +134,7 @@ class ConnectionManager:
             channel.close()
             if peer is not None and self.registry.remove(peer.username, channel=channel):
                 log.info("[-] %s rời phòng. Online: %d", peer.username, len(self.registry))
+                self._notify_removed(peer)
                 self.broadcast_peer_list()
 
     def _do_handshake(self, channel: TCPChannel) -> str | None:
@@ -219,9 +226,18 @@ class ConnectionManager:
                     log.warning("[x] Loại %s: quá %.1fs không nhận HEARTBEAT.", peer.username, self.client_timeout)
                     safe_send(peer.channel, Packet(MessageType.DISCONNECT))
                     peer.channel.close()   # đánh thức luồng phục vụ Client để nó tự kết thúc
+                    self._notify_removed(peer)
                     removed.append(peer)
             if removed:
                 self.broadcast_peer_list()
+
+    def _notify_removed(self, peer: PeerInfo) -> None:
+        if self.on_peer_removed is None:
+            return
+        try:
+            self.on_peer_removed(peer)
+        except Exception:  # noqa: BLE001
+            log.exception("Lỗi khi dọn dẹp phiên của %s", peer.username)
 
     # ================================================================== tiện ích gửi
     def broadcast_peer_list(self) -> None:
@@ -240,3 +256,64 @@ class ConnectionManager:
     def _send_error(channel: TCPChannel, code: str, message: str, stream_id: int = 0) -> bool:
         return safe_send(channel, seal_json(
             MessageType.ERROR, {"code": code, "stream_id": stream_id, "message": message}))
+
+
+class DiscoveryResponder:
+    """Lắng nghe UDP :5002, trả lời PEER_DISCOVER bằng PEER_DISCOVER|ACK chứa địa chỉ và các cổng của Server."""
+
+    def __init__(self, host: str = config.SERVER_BIND_HOST, port: int = config.UDP_DISCOVERY_PORT,
+                 tcp_port: int = config.TCP_CONTROL_PORT, udp_stream_port: int = config.UDP_STREAM_PORT):
+        self.host, self.port = host, port
+        self.tcp_port, self.udp_stream_port = tcp_port, udp_stream_port
+        self.sock: socket.socket | None = None
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((self.host, self.port))
+        sock.settimeout(ACCEPT_POLL_INTERVAL)
+        self.sock = sock
+        self.port = sock.getsockname()[1]
+        threading.Thread(target=self._loop, name="discovery", daemon=True).start()
+        log.info("Dò tìm LAN (UDP broadcast) lắng nghe tại %s:%d", self.host, self.port)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self.sock:
+            self.sock.close()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data, addr = self.sock.recvfrom(config.UDP_RECV_SIZE)
+                pkt = Packet.from_bytes(data)
+                if pkt.msg_type != MessageType.PEER_DISCOVER or pkt.has_flag(PacketFlag.ACK):
+                    continue
+                if open_json(pkt).get("protocol_version") != config.PROTOCOL_VERSION:
+                    continue
+                reply = Packet.from_json(MessageType.PEER_DISCOVER, {
+                    "server_host": self._local_ip_towards(addr[0]),
+                    "tcp_control_port": self.tcp_port,
+                    "udp_stream_port": self.udp_stream_port,
+                }, flags=PacketFlag.EOM | PacketFlag.ACK, ack_num=pkt.seq_num)
+                self.sock.sendto(reply.to_bytes(), addr)
+                log.info("Trả lời PEER_DISCOVER từ %s:%d", *addr)
+            except socket.timeout:
+                continue
+            except PacketError as exc:
+                log.debug("Bỏ gói dò tìm không hợp lệ: %s", exc)
+            except OSError as exc:
+                if self._stop.is_set():
+                    break
+                log.debug("Lỗi kênh dò tìm: %s", describe_socket_error(exc))
+
+    @staticmethod
+    def _local_ip_towards(remote_ip: str) -> str:
+        """IP của card mạng mà Server dùng để tới Client (connect() UDP không gửi gói nào)."""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect((remote_ip, 9))
+                return probe.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"

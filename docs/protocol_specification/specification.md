@@ -2,7 +2,7 @@
 
 > **Điều hướng tài liệu:**
 > - Sơ đồ máy trạng thái: [`state_diagrams.md`](state_diagrams.md) ([`state_diagram_1.puml`](state_diagram_1.puml), [`state_diagram_2.puml`](state_diagram_2.puml))
-> - Sơ đồ tuần tự: [`../sequence_diagrams/diagrams.md`](../sequence_diagrams/diagrams.md) và diễn giải [`../sequence_diagrams/scenarios.md`](../sequence_diagrams/scenarios.md)
+> - Sơ đồ tuần tự: [`../sequence_diagrams/diagrams.md`](../sequence_diagrams/diagrams.md) (kèm diễn giải từng bước)
 > - Kiến trúc hệ thống: [`../system_architecture.md`](../system_architecture.md)
 
 Tài liệu này định nghĩa cấu trúc gói tin nhị phân, các loại bản tin, cờ điều khiển và các quy tắc truyền tin cậy trên UDP. Cài đặt tương ứng nằm trong [`protocol/packet.py`](../../protocol/packet.py) và các hằng số trong [`config.py`](../../config.py).
@@ -201,7 +201,8 @@ Ví dụ tổ hợp: `FILE_CHUNK` thường = `BIN|ENC = 0x12`; mảnh cuối = 
 | :--- | :--- |
 | `PEER_NOT_FOUND` | Unicast / gửi file tới người không online. |
 | `DELIVERY_FAILED` | Server gửi tới người nhận quá `MAX_RETRIES` mà không có ACK. |
-| `BAD_REQUEST` | Payload không đọc được, hoặc gói đến khi chưa đăng nhập. |
+| `BAD_REQUEST` | Payload không đọc được, trường `sender` không khớp người gửi (giả mạo), hoặc gói đến khi chưa đăng nhập. |
+| `TRANSFER_ABORTED` | Một bên của phiên truyền file rời phòng; Server báo cho bên còn lại (kèm `stream_id` của luồng file). |
 
 ---
 
@@ -233,10 +234,12 @@ TCP là dòng byte, nên một lần `recv()` có thể chứa nửa gói hoặc
 Áp dụng trên **từng chặng** (Client→Server, Server→Client) và **từng luồng**:
 
 **Bên gửi**
-- Gói chỉ được gửi khi `số gói đang chờ ACK < min(cwnd, MAX_WINDOW_SIZE)`.
+- Gói chỉ được gửi khi `next_seq − base < min(cwnd, MAX_WINDOW_SIZE)`, với `base` là seq nhỏ nhất chưa được ACK. Nhờ vậy mọi gói đang bay đều nằm trong cửa sổ nhận của bên kia.
+- `send()` không bao giờ chặn: gói chưa vào được cửa sổ thì chờ trong hàng đợi `pending` và được gửi khi có ACK. Luồng gửi file dùng `wait_for_capacity()` để chỉ đọc trước tối đa 128 mảnh từ đĩa.
 - Mỗi gói đã gửi được lưu trong `unacked[seq] = (packet, thời điểm gửi, số lần gửi lại)`.
 - Nhận `PACKET_ACK(stream_id, ack_num)` thì xóa đúng gói `ack_num` khỏi `unacked` và báo cho `CongestionControl`.
-- Một luồng timer quét `unacked`: gói nào quá `RETRANSMIT_TIMEOUT = 0.5 s` thì **chỉ gửi lại đúng gói đó**, kèm cờ `RET`. Quá `MAX_RETRIES = 5` lần thì hủy luồng và báo lỗi lên UI (Server báo `ERROR DELIVERY_FAILED` cho người gửi gốc qua TCP).
+- **Fast Retransmit:** vì mỗi ACK xác nhận đúng một gói, khi đã có `FAST_RETRANSMIT_THRESHOLD = 3` gói có seq lớn hơn **và được phát sau** gói `s` được ACK mà `s` vẫn chưa có ACK, thì coi `s` đã mất và gửi lại ngay (cờ `RET`), không chờ timeout. Chỉ đếm ACK của gói phát sau lần phát gần nhất của `s` để không gửi lại `s` lặp vô ích.
+- Một luồng timer (mỗi 50 ms) quét `unacked`: gói nào quá `RETRANSMIT_TIMEOUT = 0.5 s` thì **chỉ gửi lại đúng gói đó**, kèm cờ `RET`. Quá `MAX_RETRIES = 5` lần thì hủy luồng và báo lỗi lên UI (Server báo `ERROR DELIVERY_FAILED` cho người gửi gốc qua TCP).
 
 **Bên nhận**
 - Gói hỏng checksum hoặc giải mã thất bại thì bỏ, không ACK (bên gửi sẽ tự gửi lại).
@@ -255,11 +258,12 @@ Mỗi luồng gửi có một bộ `CongestionControl`:
 | :--- | :--- |
 | Khởi tạo | `cwnd = INITIAL_WINDOW_SIZE = 8`, `ssthresh = MAX_WINDOW_SIZE = 64`. |
 | Nhận ACK khi `cwnd < ssthresh` (slow start) | `cwnd += 1` (cửa sổ tăng gấp đôi sau mỗi vòng). |
-| Nhận ACK khi `cwnd ≥ ssthresh` (tránh tắc nghẽn) | `cwnd = W_max + C·(t − K)³`, với `K = ∛(W_max·(1−β)/C)`, `t` = thời gian từ lần mất gói gần nhất, `C = 0.4`. |
-| Timeout (mất gói) | `W_max = cwnd`; `cwnd = ssthresh = max(MIN_WINDOW_SIZE, cwnd·β)` với `β = 0.7`; đặt lại `t = 0`. |
-| Luôn luôn | `MIN_WINDOW_SIZE (2) ≤ cwnd ≤ MAX_WINDOW_SIZE (64)`. |
+| Nhận ACK khi `cwnd ≥ ssthresh` (tránh tắc nghẽn) | `cwnd = max(W_cubic, W_tcp)`, với `W_cubic = W_max + C·(t − K)³`, `K = ∛(W_max·(1−β)/C)`, `t` = số giây từ lần mất gói gần nhất, `C = 0.4`; `W_tcp += 1/cwnd` mỗi ACK (tăng 1 gói mỗi vòng RTT như Reno — "vùng thân thiện TCP" của RFC 8312). |
+| Mất gói (timeout hoặc Fast Retransmit) | `W_max = cwnd`; `cwnd = ssthresh = W_tcp = max(MIN_WINDOW_SIZE, cwnd·β)` với `β = 0.7`; đặt lại `t = 0`. Giảm tối đa **một lần mỗi 0.5 s**, tránh cắt cửa sổ liên tục khi nhiều gói mất cùng lúc. |
+| ACK của gói đã gửi lại | Không tăng `cwnd` (quy tắc Karn). |
+| Luôn luôn | `MIN_WINDOW_SIZE (4) ≤ cwnd ≤ MAX_WINDOW_SIZE (64)`. Mức sàn 4 = `FAST_RETRANSMIT_THRESHOLD + 1`, để Fast Retransmit luôn có đủ ACK để hoạt động. |
 
-Phạm vi: chỉ phát hiện mất gói bằng timeout cố định 0.5 s (không ước lượng RTT, không fast retransmit). Không cài BBR.
+Phạm vi: timeout cố định 0.5 s (không ước lượng RTT). Không cài BBR. Lý do thêm Fast Retransmit và `W_tcp` (kèm số liệu đo) nằm ở [`challenges_and_solutions.md`](../challenges_and_solutions.md) mục 2. Khi demo nên dùng `--loss-rate` ≤ 0.1.
 
 ---
 
