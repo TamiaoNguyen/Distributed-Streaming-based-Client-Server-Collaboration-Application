@@ -94,7 +94,7 @@ BTL1-MMT/
 | `CUBIC_BETA` / `CUBIC_C` | `0.7` / `0.4` | Hệ số giảm khi mất gói / hằng số tăng trưởng CUBIC. |
 | `RETRANSMIT_TIMEOUT` / `MAX_RETRIES` | `0.5` s / `5` | Thời gian chờ ACK / số lần gửi lại tối đa. |
 | `HEARTBEAT_INTERVAL` / `CLIENT_TIMEOUT` | `5` s / `15` s | Chu kỳ heartbeat / ngưỡng loại Client. |
-| `AUTH_PASSWORD` | `"mmt2026"` | Mật khẩu phòng. |
+| `AUTH_PASSWORD` | `"mmt2026"` | Mật khẩu phòng; Client phải nhập bằng `--password`. |
 | `AES_KEY` | 32 bytes | Khóa AES-256 dùng chung. |
 | `UI_HTTP_PORT` | `8080` | Cổng Web UI của Client. |
 | `SIMULATED_LOSS_RATE` | `0.0` | Tỷ lệ cố ý bỏ gói UDP để demo cơ chế gửi lại. |
@@ -127,7 +127,7 @@ Server lắng nghe TCP `5000`, UDP `5001` và UDP `5002` trên mọi card mạng
 
 ### Bước 2: Client bằng CLI
 ```bash
-python3 -m client.main --username carol --ui cli
+python3 -m client.main --username carol --password mmt2026 --ui cli
 ```
 - Kết nối tới máy khác: thêm `--server 192.168.1.5`; hoặc dùng `--discover` để tự tìm Server bằng UDP broadcast.
 - Lệnh CLI: gõ thẳng nội dung (hoặc `/broadcast <nội dung>`) để chat chung, `/msg <user> <nội dung>`, `/sendfile <user> <đường dẫn>` (đường dẫn có dấu cách thì đặt trong `"..."`), `/transfers` (tiến độ file), `/peers`, `/status` (thống kê UDP: số gói gửi, gửi lại, fast retransmit, gói trùng), `/help`, `/quit`.
@@ -136,10 +136,10 @@ python3 -m client.main --username carol --ui cli
 ### Bước 2 (cách khác): Client bằng Web UI (Step 9)
 Mỗi Client chạy trong một terminal riêng và dùng một cổng HTTP riêng:
 ```bash
-python3 -m client.main --username alice --ui web --http-port 8080
+python3 -m client.main --username alice --password mmt2026 --ui web --http-port 8080
 ```
 ```bash
-python3 -m client.main --username bob --ui web --http-port 8081
+python3 -m client.main --username bob --password mmt2026 --ui web --http-port 8081
 ```
 Mở trình duyệt tại `http://127.0.0.1:8080` (Alice) và `http://127.0.0.1:8081` (Bob). Giao diện gồm:
 - **Danh sách online** (tên, IP:cổng UDP); bấm vào tên để nhắn riêng.
@@ -153,7 +153,7 @@ Trình duyệt chỉ nói chuyện với client cục bộ qua `fetch()` (pollin
 Thêm `--loss-rate` cho cả Server và Client để cố ý bỏ một tỷ lệ gói UDP khi gửi (gồm cả ACK):
 ```bash
 python3 -m server.main --loss-rate 0.05
-python3 -m client.main --username alice --loss-rate 0.05
+python3 -m client.main --username alice --password mmt2026 --loss-rate 0.05
 ```
 Tin nhắn và file vẫn đến đủ, đúng thứ tự; SHA-256 của file nhận được khớp với file gốc. Xem số lần gửi lại bằng `/status`. Nên dùng tỷ lệ ≤ 0.1 (xem `specification.md` mục 5.4).
 

@@ -1,7 +1,7 @@
 """
 Điểm khởi chạy Client.
 
-    python3 -m client.main --username alice [--server 127.0.0.1] [--ui cli | --ui web --http-port 8080]
+    python3 -m client.main --username alice --password mmt2026 [--server 127.0.0.1] [--ui cli | --ui web --http-port 8080]
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from client.ui.local_http_server import WebUI
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="BTL1 - Client")
     parser.add_argument("--username", "-u", required=True)
-    parser.add_argument("--password", default=config.AUTH_PASSWORD, help="Mật khẩu phòng (mặc định trong config)")
+    parser.add_argument("--password", "-p", required=True, help="Mật khẩu phòng (Server kiểm tra trong AUTH_REQ)")
     parser.add_argument("--server", default=config.SERVER_HOST, help="Địa chỉ IP của Server")
     parser.add_argument("--tcp-port", type=int, default=config.TCP_CONTROL_PORT)
     parser.add_argument("--ui", choices=["cli", "web"], default="cli")
