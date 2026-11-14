@@ -196,7 +196,7 @@ Chạy toàn bộ: `python3 -m unittest discover -s tests -v`
 ```bash
 python3 -m tests.simulate_lan_clients --clients 15 --loss-rate 0.05
 ```
-*(Đang làm.)* Chạy 15 Client ảo song song: đăng nhập, chat, gửi file, một số Client ngắt đột ngột; Server phải tiếp tục chạy.
+Chạy 15 Client ảo song song qua một Server riêng trên `127.0.0.1` (cổng ngẫu nhiên): đăng nhập đồng thời, mỗi Client gửi tin chung + tin riêng, 15 file truyền cùng lúc (kiểm tra SHA-256), 3 Client ngắt đột ngột (một Client đang gửi file dở), sau đó Client mới vẫn đăng nhập và chat được. Mỗi bước in `[PASS]` / `[FAIL]`; mã thoát `0` nếu tất cả PASS. Tùy chọn: `--file-size <KB>`, `--drop <số Client bị ngắt>`, `--server <IP> --tcp-port <cổng>` để dùng Server đang chạy sẵn trong LAN.
 
 Ngoài ra, có thể kiểm thử thủ công bằng cách mở nhiều cửa sổ terminal như ở Mục 4.
 
