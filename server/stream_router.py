@@ -1,5 +1,5 @@
 """
-Kênh UDP Streaming của Server: định tuyến tin nhắn và file (Step 5, 6).
+Kênh UDP Streaming của Server: định tuyến tin nhắn và file.
 
 Độ tin cậy theo từng chặng (hop-by-hop, specification mục 0 quyết định 5):
 - Chặng Client -> Server: ReliableEndpoint của Server ACK cho người gửi.

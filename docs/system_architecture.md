@@ -87,7 +87,7 @@ Hằng số dùng chung: địa chỉ và cổng, kích thước gói (`MAX_UDP_
 | `messaging_service.py` | `send_broadcast(text)`, `send_private(user, text)`; quản lý luồng chat (1 luồng broadcast, 1 luồng mỗi người nhận DM); kiểm tra tin rỗng / quá một gói / người nhận offline. |
 | `file_streamer.py` | Gửi (1 luồng / file): SHA-256, cắt 1024 B, `FILE_INIT → FILE_CHUNK → FILE_END`, chờ kết quả. Nhận: file tạm, ghi theo thứ tự, băm SHA-256 dần, đổi tên khi khớp; báo tiến độ (%) và tốc độ. |
 | `ui/cli.py` | Lệnh `/broadcast` (hoặc gõ thẳng), `/msg`, `/sendfile`, `/transfers`, `/peers`, `/status`, `/help`, `/quit`; thanh tiến độ file. |
-| `ui/local_http_server.py` *(đang làm)* | HTTP server tự viết bằng socket tại `127.0.0.1:8080`: `GET /` (file tĩnh), `GET /api/state` (tin nhắn mới, người online, tiến độ file, trạng thái mạng), `POST /api/message`, `POST /api/file`. |
+| `ui/local_http_server.py` | HTTP server tự viết bằng socket tại `127.0.0.1:8080` (thread mỗi kết nối): `GET /` (chỉ 3 file tĩnh cố định), `GET /api/state?since=<id>` (nhật ký mới, người online, tiến độ file, trạng thái mạng), `POST /api/message`, `POST /api/file?to=&name=` (body là nội dung file, ghi ra đĩa theo khối rồi gọi `send_file`), `POST /api/quit`. |
 | `ui/web/` | `index.html`, `style.css`, `app.js`: JavaScript thuần, gọi `fetch()` định kỳ (polling) vì đề bài cấm WebSocket. |
 
 ---

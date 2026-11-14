@@ -13,7 +13,7 @@ Giao thức tầng ứng dụng tự thiết kế với header nhị phân cố 
 3. **Truyền file tin cậy qua UDP:** cắt chunk 1024 B, gửi theo cửa sổ trượt, chỉ gửi lại gói mất (cờ `RET`), kiểm tra SHA-256 toàn file.
 4. **Chịu lỗi kết nối:** heartbeat 5 s, Server loại Client sau 15 s im lặng hoặc khi TCP bị đóng; lỗi một Client không làm sập Server.
 5. **Mã hóa:** payload mã hóa **AES-256-GCM** (thư viện `cryptography`, cờ `ENC`).
-6. **Giao diện:** CLI để test nhanh bằng nhiều terminal; Web UI *(đang làm)* (HTML + JavaScript thuần) phục vụ bởi một HTTP server tự viết bằng socket tại `127.0.0.1:8080`.
+6. **Giao diện:** Web UI (HTML + JavaScript thuần) phục vụ bởi một HTTP server tự viết bằng raw socket tại `127.0.0.1:8080`; kèm CLI để test nhanh bằng nhiều terminal.
 
 ---
 
@@ -133,7 +133,7 @@ python3 -m client.main --username carol --ui cli
 - Lệnh CLI: gõ thẳng nội dung (hoặc `/broadcast <nội dung>`) để chat chung, `/msg <user> <nội dung>`, `/sendfile <user> <đường dẫn>` (đường dẫn có dấu cách thì đặt trong `"..."`), `/transfers` (tiến độ file), `/peers`, `/status` (thống kê UDP: số gói gửi, gửi lại, fast retransmit, gói trùng), `/help`, `/quit`.
 - File nhận được lưu tại `downloads/<username>/` (đổi bằng `--download-dir`). File trùng tên được lưu thành `ten (1).ext`.
 
-### Bước 2 (cách khác): Client bằng Web UI (Step 9) — *đang làm, chưa chạy được*
+### Bước 2 (cách khác): Client bằng Web UI (Step 9)
 Mỗi Client chạy trong một terminal riêng và dùng một cổng HTTP riêng:
 ```bash
 python3 -m client.main --username alice --ui web --http-port 8080
@@ -141,7 +141,13 @@ python3 -m client.main --username alice --ui web --http-port 8080
 ```bash
 python3 -m client.main --username bob --ui web --http-port 8081
 ```
-Mở trình duyệt tại `http://127.0.0.1:8080` (Alice) và `http://127.0.0.1:8081` (Bob). Giao diện hiển thị tin nhắn, danh sách người online, thanh tiến độ file và trạng thái mạng.
+Mở trình duyệt tại `http://127.0.0.1:8080` (Alice) và `http://127.0.0.1:8081` (Bob). Giao diện gồm:
+- **Danh sách online** (tên, IP:cổng UDP); bấm vào tên để nhắn riêng.
+- **Khung chat:** tin chung, tin riêng (viền cam), thông báo vào/rời phòng, lỗi từ Server.
+- **Truyền file:** chọn người nhận và file, thanh tiến độ, tốc độ, kết quả kiểm tra SHA-256.
+- **Trạng thái mạng** ở thanh trên: trạng thái phiên, cổng UDP, số gói gửi/nhận/gửi lại/trùng.
+
+Trình duyệt chỉ nói chuyện với client cục bộ qua `fetch()` (polling mỗi 0.7 s, không dùng WebSocket). File chọn trên trình duyệt được tải lên client cục bộ rồi mới gửi qua UDP; nút **Thoát** gửi `DISCONNECT` và tắt client.
 
 ### Demo truyền tin cậy khi mạng mất gói
 Thêm `--loss-rate` cho cả Server và Client để cố ý bỏ một tỷ lệ gói UDP khi gửi (gồm cả ACK):
@@ -180,6 +186,11 @@ python3 -m unittest tests.test_messaging_files -v
 ```
 Server + Client thật, mất 5% gói ở mọi chặng: broadcast/unicast đúng người nhận và đúng thứ tự, Server chặn người nhận không tồn tại và `sender` giả mạo; file 300 KB đến nguyên vẹn (SHA-256), file rỗng, trùng tên, tin nhắn không bị chặn khi đang gửi file 1 MB, người nhận rời phòng giữa chừng thì phiên bị hủy và file tạm bị xóa.
 
+```bash
+python3 -m unittest tests.test_web_ui -v
+```
+Gọi HTTP thật tới Web UI: phục vụ file tĩnh (chặn `../`), `/api/state`, gửi tin nhắn và file qua API, báo lỗi người nhận offline, thông báo rời phòng, request rác không làm sập HTTP server.
+
 Chạy toàn bộ: `python3 -m unittest discover -s tests -v`
 
 ```bash
@@ -203,7 +214,7 @@ Ngoài ra, có thể kiểm thử thủ công bằng cách mở nhiều cửa s�
 | 6 | Truyền file chunk qua UDP không lỗi | `file_streamer.py`, `reliable_udp.py`, SHA-256 |
 | 7 | Xử lý timeout, broken pipe, client thoát | `error_handler.py`, heartbeat + Reaper |
 | 8 | Mã hóa payload bằng thư viện chuẩn | `crypto.py` (AES-256-GCM, `cryptography`) |
-| 9 | HTTP UI + JavaScript phía client | `local_http_server.py` + `ui/web/` *(đang làm)* |
+| 9 | HTTP UI + JavaScript phía client | `local_http_server.py` + `ui/web/` |
 | 10 | Code sạch, test mô phỏng LAN | `tests/` |
 
 ---

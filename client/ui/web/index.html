@@ -1,10 +1,44 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
     <meta charset="UTF-8">
-    <title>Title</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Chat</title>
+    <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<h1 id="heading">Chat</h1>
+<p id="status">Đang tải... <span id="state"></span> <button id="quit" type="button">Thoát</button></p>
+<p id="net" class="muted"></p>
+<p id="banner" class="err" hidden></p>
 
+<div class="layout">
+    <div class="side">
+        <h3>Kênh</h3>
+        <ul id="channels"></ul>
+
+        <h3>Onlines <span class="muted">(bấm để nhắn riêng)</span></h3>
+        <ul id="peers"></ul>
+    </div>
+
+    <div class="main">
+        <h3 id="title">chung</h3>
+        <div id="log" aria-live="polite"></div>
+        <form id="msg-form">
+            <input id="text" autocomplete="off" maxlength="1000" aria-label="Nội dung tin nhắn">
+            <button type="submit">Gửi</button>
+        </form>
+
+        <h3>Gửi file</h3>
+        <form id="file-form">
+            <label>Tới <select id="file-to"></select></label>
+            <input id="file" type="file" aria-label="Chọn file">
+            <button type="submit">Gửi file</button>
+        </form>
+        <ul id="transfers"></ul>
+    </div>
+</div>
+
+<script src="/app.js"></script>
 </body>
 </html>

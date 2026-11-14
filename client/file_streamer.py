@@ -90,7 +90,7 @@ class FileTransfer:
             "filename": self.filename, "filesize": self.filesize,
             "done_chunks": self.done_chunks, "total_chunks": self.total_chunks,
             "progress": round(self.progress, 1), "status": self.status, "message": self.message,
-            "path": self.path, "speed_kbps": round(done_bytes / 1024 / elapsed, 1) if elapsed > 0 else 0.0,
+            "path": self.path, "speed_kbps": round(done_bytes / 1000 / elapsed, 1) if elapsed > 0 else 0.0,
         }
 
 

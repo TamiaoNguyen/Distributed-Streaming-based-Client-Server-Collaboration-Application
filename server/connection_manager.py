@@ -56,6 +56,7 @@ class ConnectionManager:
         self._stop = threading.Event()
         self._channels: set[TCPChannel] = set()
         self._channels_lock = threading.Lock()
+        self._peer_list_lock = threading.Lock()
 
     # ================================================================== khởi động / dừng
     def start(self) -> None:
@@ -242,10 +243,13 @@ class ConnectionManager:
     # ================================================================== tiện ích gửi
     def broadcast_peer_list(self) -> None:
         """Đẩy PEER_LIST (đã mã hóa) tới mọi Client đang online."""
-        peers = self.registry.ready_peers()
-        payload = {"peers": self.registry.public_list()}
-        for peer in peers:
-            safe_send(peer.channel, seal_json(MessageType.PEER_LIST, payload))
+        # Chụp + gửi trong cùng khóa: nếu không, bản chụp cũ của luồng khác có thể tới sau bản mới
+        # và Client kẹt ở danh sách thiếu người (nhiều Client vào/rời cùng lúc).
+        with self._peer_list_lock:
+            peers = self.registry.ready_peers()
+            payload = {"peers": self.registry.public_list()}
+            for peer in peers:
+                safe_send(peer.channel, seal_json(MessageType.PEER_LIST, payload))
 
     def send_error(self, username: str, code: str, message: str, stream_id: int = 0) -> bool:
         """Gửi ERROR qua TCP tới một Client theo username (dùng cho StreamRouter)."""
