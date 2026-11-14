@@ -108,9 +108,9 @@ Ví dụ tổ hợp: `FILE_CHUNK` thường = `BIN|ENC = 0x12`; mảnh cuối = 
 | Nhóm | Tên | Mã | Kênh | Hướng | Cờ điển hình | Mục đích |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | Bắt tay & xác thực | `HANDSHAKE_SYN` | `0x01` | TCP | C → S | `EOM` | Mở phiên, gửi phiên bản giao thức. |
-| | `HANDSHAKE_ACK` | `0x02` | TCP | S → C | `EOM\|ACK` | Server xác nhận, cấp `session_id` (Step 2). |
+| | `HANDSHAKE_ACK` | `0x02` | TCP | S → C | `EOM\|ACK` | Server xác nhận, báo cổng UDP Streaming (Step 2). |
 | | `AUTH_REQ` | `0x03` | TCP | C → S | `EOM\|ENC` | Đăng nhập: `username`, `password`, `client_udp_port`. |
-| | `AUTH_RES` | `0x04` | TCP | S → C | `EOM\|ENC\|ACK` | Kết quả `OK`/`FAIL`, cấp `client_id` và tham số phiên. |
+| | `AUTH_RES` | `0x04` | TCP | S → C | `EOM\|ENC\|ACK` | Kết quả `OK`/`FAIL`, cấp `client_id` và chu kỳ heartbeat. |
 | | `DISCONNECT` | `0x05` | TCP | C ↔ S | `EOM` | Ngắt kết nối chủ động (payload rỗng). |
 | Khám phá & duy trì | `PEER_DISCOVER` | `0x10` | UDP `:5002` | C → broadcast; S → C | `EOM` / `EOM\|ACK` | Client dò Server trong LAN; Server trả lời cùng loại kèm cờ `ACK`. |
 | | `PEER_LIST` | `0x11` | TCP | S → C | `EOM\|ENC` | Danh sách người dùng online; đẩy mỗi khi có người vào/ra. |
@@ -137,13 +137,13 @@ Ví dụ tổ hợp: `FILE_CHUNK` thường = `BIN|ENC = 0x12`; mảnh cuối = 
 {"protocol_version": "1.0"}
 
 // HANDSHAKE_ACK (stream 0, ack_num 0)
-{"status": "OK", "session_id": "9f8a7b6c", "udp_stream_port": 5001}
+{"status": "OK", "udp_stream_port": 5001}
 
 // AUTH_REQ (stream 0, seq 1) - ENC
-{"session_id": "9f8a7b6c", "username": "alice", "password": "mmt2026", "client_udp_port": 54321}
+{"username": "alice", "password": "mmt2026", "client_udp_port": 54321}
 
 // AUTH_RES (stream 0, ack_num 1) - ENC
-{"status": "OK", "client_id": 1, "heartbeat_interval": 5.0, "client_timeout": 15.0, "max_window_size": 64}
+{"status": "OK", "client_id": 1, "heartbeat_interval": 5.0}
 // hoặc khi thất bại (Server đóng TCP ngay sau đó):
 {"status": "FAIL", "reason": "USERNAME_TAKEN"}      // hoặc "WRONG_PASSWORD", "INVALID_USERNAME"
 
@@ -269,7 +269,7 @@ Phạm vi: timeout cố định 0.5 s (không ước lượng RTT). Không cài 
 
 ## 6. Mã Hóa Payload (`protocol/crypto.py`)
 
-- Thuật toán **AES-256-GCM** (thư viện `cryptography`), khóa 32 byte `config.AES_KEY` dùng chung cho mọi Client và Server (Pre-Shared Key, có thể ghi đè bằng biến môi trường `BTL1_AES_KEY`).
+- Thuật toán **AES-256-GCM** (thư viện `cryptography`), khóa 32 byte `config.AES_KEY` dùng chung cho mọi Client và Server (Pre-Shared Key).
 - Mỗi gói dùng một nonce ngẫu nhiên 12 byte. Payload trên dây:
 
 ```text

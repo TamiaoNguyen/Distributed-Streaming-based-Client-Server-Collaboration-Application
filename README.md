@@ -90,12 +90,12 @@ BTL1-MMT/
 | `HEADER_FORMAT` *(protocol/packet.py)* | `"!2sBBIIIHH"` | Header 20 bytes, magic `b"NS"`. |
 | `MAX_UDP_PAYLOAD` | `1200` B | Payload tối đa của 1 datagram (gói IP ≤ 1248 B, không bị phân mảnh). |
 | `FILE_CHUNK_SIZE` | `1024` B | Dữ liệu file mỗi chunk (+28 B khi mã hóa AES-GCM). |
-| `INITIAL / MIN / MAX_WINDOW_SIZE` | `8` / `2` / `64` | Cửa sổ tắc nghẽn ban đầu / tối thiểu / tối đa (gói). |
+| `INITIAL / MIN / MAX_WINDOW_SIZE` | `8` / `4` / `64` | Cửa sổ tắc nghẽn ban đầu / tối thiểu / tối đa (gói). |
 | `CUBIC_BETA` / `CUBIC_C` | `0.7` / `0.4` | Hệ số giảm khi mất gói / hằng số tăng trưởng CUBIC. |
 | `RETRANSMIT_TIMEOUT` / `MAX_RETRIES` | `0.5` s / `5` | Thời gian chờ ACK / số lần gửi lại tối đa. |
 | `HEARTBEAT_INTERVAL` / `CLIENT_TIMEOUT` | `5` s / `15` s | Chu kỳ heartbeat / ngưỡng loại Client. |
-| `AUTH_PASSWORD` | `"mmt2026"` | Mật khẩu phòng (ghi đè bằng biến môi trường `BTL1_PASSWORD`). |
-| `AES_KEY` | 32 bytes | Khóa AES-256 dùng chung (ghi đè bằng `BTL1_AES_KEY`, 64 ký tự hex). |
+| `AUTH_PASSWORD` | `"mmt2026"` | Mật khẩu phòng. |
+| `AES_KEY` | 32 bytes | Khóa AES-256 dùng chung. |
 | `UI_HTTP_PORT` | `8080` | Cổng Web UI của Client. |
 | `SIMULATED_LOSS_RATE` | `0.0` | Tỷ lệ cố ý bỏ gói UDP để demo cơ chế gửi lại. |
 

@@ -6,8 +6,6 @@ Riêng các hằng số mô tả cấu trúc gói tin (HEADER_FORMAT, HEADER_SIZ
 nằm trong protocol/packet.py để chỉ có MỘT nơi định nghĩa định dạng nhị phân.
 """
 
-import os
-
 # ---------------------------------------------------------------------------
 # Mạng
 # ---------------------------------------------------------------------------
@@ -59,12 +57,10 @@ FILE_ACCEPT_TIMEOUT = 10.0   # Thời gian chờ FILE_ACCEPT từ người nhậ
 # Xác thực & Bảo mật
 # ---------------------------------------------------------------------------
 # Mật khẩu chung của "phòng" LAN; Client gửi kèm username trong AUTH_REQ (đã mã hóa).
-AUTH_PASSWORD = os.environ.get("BTL1_PASSWORD", "mmt2026")
+AUTH_PASSWORD = "mmt2026"
 
 # Khóa đối xứng AES-256 dùng chung (Pre-Shared Key, 32 bytes).
-# Có thể ghi đè bằng biến môi trường BTL1_AES_KEY (64 ký tự hex).
-_key_hex = os.environ.get("BTL1_AES_KEY")
-AES_KEY = bytes.fromhex(_key_hex) if _key_hex else b"0123456789abcdef0123456789abcdef"
+AES_KEY = b"0123456789abcdef0123456789abcdef"
 assert len(AES_KEY) == 32, "AES_KEY phải dài đúng 32 bytes (AES-256)"
 
 # ---------------------------------------------------------------------------

@@ -27,7 +27,6 @@ class PeerInfo:
     ip: str
     tcp_port: int
     udp_port: int
-    session_id: str
     channel: TCPChannel = field(repr=False)
     last_seen: float = field(default_factory=time.monotonic)
     ready: bool = False   # True sau khi đã gửi AUTH_RES OK (mới được nhận PEER_LIST)
@@ -55,7 +54,6 @@ class PeerRegistry:
         ip: str,
         tcp_port: int,
         udp_port,
-        session_id: str,
         channel: TCPChannel,
     ) -> tuple[PeerInfo | None, str]:
         """
@@ -76,7 +74,7 @@ class PeerRegistry:
             client_id = self._allocate_client_id()
             if client_id is None:
                 return None, "SERVER_FULL"
-            peer = PeerInfo(username, client_id, ip, tcp_port, udp_port, session_id, channel)
+            peer = PeerInfo(username, client_id, ip, tcp_port, udp_port, channel)
             self._by_name[username] = peer
             self._by_udp[peer.udp_addr] = peer
             return peer, "OK"

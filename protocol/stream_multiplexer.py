@@ -73,10 +73,6 @@ class StreamMultiplexer:
             for key in [k for k in self._streams if k[0] == addr]:
                 del self._streams[key]
 
-    def __len__(self) -> int:
-        with self._lock:
-            return len(self._streams)
-
 
 class StreamIdAllocator:
     """Cấp stream_id duy nhất toàn hệ thống cho các luồng do một Client mở."""

@@ -36,7 +36,7 @@ class TestPeerRegistry(unittest.TestCase):
         self.reg = PeerRegistry()
 
     def add(self, name, udp_port=40000):
-        return self.reg.register(name, "127.0.0.1", 50000, udp_port, "s", channel=object())
+        return self.reg.register(name, "127.0.0.1", 50000, udp_port, channel=object())
 
     def test_register_and_unique_ids(self):
         a, _ = self.add("alice", 40001)

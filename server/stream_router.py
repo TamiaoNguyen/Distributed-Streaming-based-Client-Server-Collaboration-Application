@@ -199,7 +199,7 @@ class StreamRouter:
             log.warning("%s gửi %s không đọc được: %s", sender.username, pkt.msg_type.name, exc)
             self.send_error(sender.username, "BAD_REQUEST", f"{pkt.msg_type.name} không hợp lệ.", pkt.stream_id)
             return None
-        if check_sender and pkt.msg_type != MessageType.FILE_ACCEPT and data.get("sender") != sender.username:
+        if check_sender and data.get("sender") != sender.username:
             log.warning("%s giả mạo sender=%r", sender.username, data.get("sender"))
             self.send_error(sender.username, "BAD_REQUEST", "Trường sender không khớp với người gửi.", pkt.stream_id)
             return None

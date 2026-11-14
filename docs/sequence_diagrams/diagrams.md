@@ -23,8 +23,8 @@ Quy ước: Alice có `client_id = 1`, nên luồng chat broadcast của Alice l
 ![Sơ đồ 1](scenario_1.jpg)
 
 1. **Dò tìm Server (tùy chọn, `--discover`):** Alice gửi `PEER_DISCOVER` tới `<broadcast>:5002` (và `127.0.0.1:5002`). Server trả lời unicast `PEER_DISCOVER|ACK` chứa cổng TCP/UDP; Alice dùng địa chỉ nguồn của gói trả lời. Không dùng `--discover` thì lấy `--server` hoặc `SERVER_HOST` trong `config.py`.
-2. **Bắt tay (Step 2):** sau `connect()` TCP, Server tạo một luồng riêng cho Alice. Alice gửi `HANDSHAKE_SYN` (stream 0, seq 0). Server tách gói bằng `TCPStreamBuffer`, kiểm tra magic và checksum, trả `HANDSHAKE_ACK` (`EOM|ACK`, `ack_num = 0`) kèm `session_id` và cổng UDP.
-3. **Đăng nhập (Step 3, 8):** Alice mở UDP socket ở cổng động, gửi `AUTH_REQ` mã hóa AES-256-GCM (`username`, `password`, `client_udp_port`). Server kiểm tra `session_id`, mật khẩu, tên chưa dùng, rồi lưu `(username, client_id, ip, tcp_port, udp_port, last_seen)` vào `PeerRegistry`.
+2. **Bắt tay (Step 2):** sau `connect()` TCP, Server tạo một luồng riêng cho Alice. Alice gửi `HANDSHAKE_SYN` (stream 0, seq 0). Server tách gói bằng `TCPStreamBuffer`, kiểm tra magic và checksum, trả `HANDSHAKE_ACK` (`EOM|ACK`, `ack_num = 0`) kèm cổng UDP Streaming của Server.
+3. **Đăng nhập (Step 3, 8):** Alice mở UDP socket ở cổng động, gửi `AUTH_REQ` mã hóa AES-256-GCM (`username`, `password`, `client_udp_port`). Server kiểm tra mật khẩu, tên chưa dùng, rồi lưu `(username, client_id, ip, tcp_port, udp_port, last_seen)` vào `PeerRegistry`.
    - Thành công: `AUTH_RES {"status": "OK", "client_id": 1, ...}`; Alice bật luồng TCP reader, Heartbeat và `ReliableEndpoint` (luồng nhận UDP + timer).
    - Thất bại: `AUTH_RES {"status": "FAIL", "reason": "USERNAME_TAKEN"}` rồi Server đóng TCP.
 4. **Danh sách online:** Server đẩy `PEER_LIST` (mã hóa) qua TCP cho **mọi** Client.

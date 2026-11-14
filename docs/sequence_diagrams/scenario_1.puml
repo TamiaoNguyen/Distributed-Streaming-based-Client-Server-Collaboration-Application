@@ -55,7 +55,7 @@ group #EFF6FF PHA 1: BẮT TAY TẦNG ỨNG DỤNG TRÊN TCP :5000 (Step 2)
     ServerConn -> ServerConn : accept() -> tạo luồng riêng cho Alice\n(thread-per-client, Step 4)
     AliceCore -> ServerConn : **HANDSHAKE_SYN (0x01)**\nflags=EOM | stream=0 | seq=0\nPayload: {"protocol_version": "1.0"}
     ServerConn -> ServerConn : TCPStreamBuffer.feed() + extract_packets()\nkiểm tra magic "NS" và checksum
-    ServerConn --> AliceCore : **HANDSHAKE_ACK (0x02)**\nflags=EOM|ACK (0x05) | stream=0 | ack=0\nPayload: {"status": "OK", "session_id": "9f8a7b6c", "udp_stream_port": 5001}
+    ServerConn --> AliceCore : **HANDSHAKE_ACK (0x02)**\nflags=EOM|ACK (0x05) | stream=0 | ack=0\nPayload: {"status": "OK", "udp_stream_port": 5001}
     AliceCore --> AliceUI : Trạng thái: "Đã kết nối Server"
 end
 
@@ -69,7 +69,7 @@ group #ECFDF5 PHA 2: ĐĂNG NHẬP (PAYLOAD MÃ HÓA AES-256-GCM, Step 3 + 8)
     alt #DCFCE7 Hợp lệ (đúng mật khẩu, tên chưa dùng)
         PeerDB --> ServerConn : OK, client_id = 1
         deactivate PeerDB
-        ServerConn --> AliceCore : **AUTH_RES (0x04)**\nflags=EOM|ENC|ACK (0x07) | ack=1\nPayload AES: {"status": "OK", "client_id": 1, "heartbeat_interval": 5.0, "max_window_size": 64}
+        ServerConn --> AliceCore : **AUTH_RES (0x04)**\nflags=EOM|ENC|ACK (0x07) | ack=1\nPayload AES: {"status": "OK", "client_id": 1, "heartbeat_interval": 5.0}
         AliceCore -> AliceCore : Bật luồng nền: Heartbeat (5s), TCP reader,\nUDP reader + timer gửi lại
         AliceCore --> AliceUI : on_login_ok()
         AliceUI --> AliceUser : "Đăng nhập thành công"

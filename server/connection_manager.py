@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hmac
 import logging
-import secrets
 import socket
 import threading
 from typing import Callable
@@ -110,10 +109,9 @@ class ConnectionManager:
         try:
             # Giới hạn thời gian cho Handshake + Auth, tránh Client treo kết nối giữ luồng mãi
             channel.settimeout(config.HANDSHAKE_TIMEOUT)
-            session_id = self._do_handshake(channel)
-            if session_id is None:
+            if not self._do_handshake(channel):
                 return
-            peer = self._do_auth(channel, addr, session_id)
+            peer = self._do_auth(channel, addr)
             if peer is None:
                 return
             channel.settimeout(None)
@@ -138,30 +136,29 @@ class ConnectionManager:
                 self._notify_removed(peer)
                 self.broadcast_peer_list()
 
-    def _do_handshake(self, channel: TCPChannel) -> str | None:
-        """Bước 1: nhận HANDSHAKE_SYN, trả HANDSHAKE_ACK kèm session_id."""
+    def _do_handshake(self, channel: TCPChannel) -> bool:
+        """Bước 1: nhận HANDSHAKE_SYN, trả HANDSHAKE_ACK kèm cổng UDP Streaming."""
         syn = channel.recv()
         if syn is None:
-            return None
+            return False
         if syn.msg_type != MessageType.HANDSHAKE_SYN:
             self._send_error(channel, "BAD_REQUEST", "Phải gửi HANDSHAKE_SYN trước.")
-            return None
+            return False
         data = open_json(syn)
         if data.get("protocol_version") != config.PROTOCOL_VERSION:
             self._send_error(channel, "BAD_REQUEST",
                              f"Không hỗ trợ phiên bản giao thức {data.get('protocol_version')!r}.")
-            return None
+            return False
 
-        session_id = secrets.token_hex(4)
         channel.send(Packet.from_json(
             MessageType.HANDSHAKE_ACK,
-            {"status": "OK", "session_id": session_id, "udp_stream_port": self.udp_stream_port},
+            {"status": "OK", "udp_stream_port": self.udp_stream_port},
             flags=PacketFlag.EOM | PacketFlag.ACK,
             ack_num=syn.seq_num,
         ))
-        return session_id
+        return True
 
-    def _do_auth(self, channel: TCPChannel, addr: tuple[str, int], session_id: str) -> PeerInfo | None:
+    def _do_auth(self, channel: TCPChannel, addr: tuple[str, int]) -> PeerInfo | None:
         """Bước 2: nhận AUTH_REQ (mã hóa), kiểm tra, đăng ký vào PeerRegistry, trả AUTH_RES."""
         req = channel.recv()
         if req is None:
@@ -173,9 +170,7 @@ class ConnectionManager:
 
         peer, reason = None, "OK"
         password = str(data.get("password", ""))
-        if data.get("session_id") != session_id:
-            reason = "BAD_SESSION"
-        elif not hmac.compare_digest(password.encode(), config.AUTH_PASSWORD.encode()):
+        if not hmac.compare_digest(password.encode(), config.AUTH_PASSWORD.encode()):
             reason = "WRONG_PASSWORD"
         else:
             peer, reason = self.registry.register(
@@ -183,7 +178,6 @@ class ConnectionManager:
                 ip=addr[0],
                 tcp_port=addr[1],
                 udp_port=data.get("client_udp_port"),
-                session_id=session_id,
                 channel=channel,
             )
 
@@ -198,8 +192,6 @@ class ConnectionManager:
             "status": "OK",
             "client_id": peer.client_id,
             "heartbeat_interval": self.heartbeat_interval,
-            "client_timeout": self.client_timeout,
-            "max_window_size": config.MAX_WINDOW_SIZE,
         }, flags=flags, ack_num=req.seq_num))
         self.registry.mark_ready(peer.username)
         return peer

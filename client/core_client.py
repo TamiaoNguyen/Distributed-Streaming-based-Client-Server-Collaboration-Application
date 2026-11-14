@@ -44,7 +44,6 @@ AUTH_FAIL_REASONS = {
     "WRONG_PASSWORD": "Sai mật khẩu phòng",
     "INVALID_USERNAME": "Tên không hợp lệ (1-20 ký tự: chữ, số, _ . -; không dùng ALL/SERVER)",
     "INVALID_UDP_PORT": "Cổng UDP của Client không hợp lệ",
-    "BAD_SESSION": "Sai session_id (handshake lỗi)",
     "SERVER_FULL": "Server đã đầy",
 }
 
@@ -116,7 +115,6 @@ class CoreClient:
 
         self.events: queue.Queue[ClientEvent] = queue.Queue()
         self.state = ClientState.DISCONNECTED
-        self.session_id: str | None = None
         self.client_id: int | None = None
         self.heartbeat_interval = config.HEARTBEAT_INTERVAL
 
@@ -243,13 +241,11 @@ class CoreClient:
         data = open_json(self._recv_expected(MessageType.HANDSHAKE_ACK))
         if data.get("status") != "OK":
             raise ConnectionFailed(f"Handshake bị từ chối: {data}")
-        self.session_id = data["session_id"]
         return int(data["udp_stream_port"])
 
     def _authenticate(self) -> None:
         """Gửi AUTH_REQ đã mã hóa, nhận AUTH_RES."""
         self._channel.send(seal_json(MessageType.AUTH_REQ, {
-            "session_id": self.session_id,
             "username": self.username,
             "password": self.password,
             "client_udp_port": self.udp_port,

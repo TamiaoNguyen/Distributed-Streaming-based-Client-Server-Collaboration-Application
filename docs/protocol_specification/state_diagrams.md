@@ -27,7 +27,7 @@ Hai máy trạng thái dưới đây mô tả (1) vòng đời phiên kết nố
 | `DISCONNECTED` | Khởi động, hoặc sau khi đóng phiên | Chưa có socket nào. | — |
 | `DISCOVERING` *(tùy chọn)* | Chạy với `--discover` | Broadcast `PEER_DISCOVER` tới cổng `5002`, chờ `PEER_DISCOVER\|ACK` chứa địa chỉ Server. | Quá 2 s không ai trả lời → `DISCONNECTED`. |
 | `CONNECTING` | Đã biết địa chỉ Server | `connect()` tới `SERVER_HOST:5000`. | `ConnectionRefusedError` / `socket.timeout` → `DISCONNECTED`. |
-| `HANDSHAKING` | TCP kết nối thành công | Gửi `HANDSHAKE_SYN`; Server trả `HANDSHAKE_ACK` kèm `session_id` (Step 2). | Gói sai magic/checksum hoặc TCP bị đóng → `DISCONNECTED`. |
+| `HANDSHAKING` | TCP kết nối thành công | Gửi `HANDSHAKE_SYN`; Server trả `HANDSHAKE_ACK` kèm cổng UDP Streaming (Step 2). | Gói sai magic/checksum hoặc TCP bị đóng → `DISCONNECTED`. |
 | `AUTHENTICATING` | Nhận `HANDSHAKE_ACK` | Mở UDP socket, gửi `AUTH_REQ` (`username`, `password`, `client_udp_port`, đã mã hóa). | `AUTH_RES` `FAIL` (trùng tên, sai mật khẩu) → Server đóng TCP → `DISCONNECTED`. |
 | `ONLINE` | `AUTH_RES` `OK` | Lưu `client_id`, chạy 3 luồng nền: Heartbeat (5 s), TCP reader (`PEER_LIST`, `ERROR`), UDP reader + timer gửi lại. | TCP bị đóng / nhận `DISCONNECT` → `DISCONNECTED`. |
 | `CLOSING` | Người dùng gõ `/quit` hoặc tắt UI | Gửi `DISCONNECT`, dừng luồng nền, đóng socket. | → `DISCONNECTED`. |
